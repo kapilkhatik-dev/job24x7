@@ -6,6 +6,12 @@
 
 Find and rank jobs from public employer feeds, preview applications, and record confirmed submissions in Excel or Google Sheets. Use the CLI alone or connect Codex or Claude Code.
 
+## See a live search in Codex
+
+![Codex checks a 24-hour and seven-day shortlist for a sample CV, then verifies a Scale AI posting date against Greenhouse](demo/job24x7-demo.gif)
+
+The demo uses a sample CV and live public employer listings. The 24-hour shortlist was empty. Expanding to seven days surfaced a related role with an original posting time verified through Greenhouse.
+
 ## Try it in one command
 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git installed, run the offline demo. It uses fictional jobs in a temporary profile.
