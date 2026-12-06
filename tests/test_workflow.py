@@ -319,6 +319,41 @@ class WorkflowTests(unittest.TestCase):
         attempt = self.service.begin(job["job_id"], job["application_url"], "preauthorized")
         self.assertEqual(attempt["job_id"], job["job_id"])
 
+    def test_dry_run_redacts_values_and_audit_requires_actual_receipt(self):
+        self.profile(contact={"email": "synthetic@example.test"})
+        job = self.verify_job()
+        before = (self.home / "Applications.xlsx").read_bytes()
+        dry = self.service.dry_run(job["job_id"], [
+            {"id": "email", "label": "Email", "type": "email", "required": True},
+            {"id": "auth", "label": "Sponsorship", "type": "text", "required": True},
+        ])
+        self.assertFalse(dry["ready"])
+        self.assertEqual(dry["blocked"][0]["id"], "auth")
+        self.assertEqual(dry["answers_available"][0]["id"], "email")
+        self.assertNotIn("synthetic@example.test", json.dumps(dry))
+        self.assertEqual(self.service.audit(), [])
+        self.assertEqual((self.home / "Applications.xlsx").read_bytes(), before)
+
+        attempt = self.reserve(job)
+        self.assertEqual(self.service.audit(job["job_id"])[0]["submission"], "reserved")
+        self.service.receipt(job["job_id"], attempt["attempt_id"], "confirmation_page", "Synthetic proof")
+        record = self.service.audit(job["job_id"])[0]
+        self.assertEqual(record["submission"], "confirmed")
+        self.assertIn("Synthetic proof", record["proof"])
+        self.assertFalse(record["tracker_pending"])
+
+    def test_standalone_search_uses_one_off_titles_and_skips_mail(self):
+        self.service.save_profile({"targets": {"titles": ["Data Analyst"], "freshness_hours": 24}}, confirmed=True)
+        employer = "https://example.test/role"
+        self.service.verify(employer, "Example Employer", "Applied AI Engineer", True, "Synthetic evidence",
+                            posted_at=(now_utc() - timedelta(hours=48)).isoformat())
+        with patch.object(self.service, "fetch", return_value={"unique_seen_this_run": 1, "sources": []}) as fetch:
+            report = self.service.search(["Applied AI Engineer"], hours=168, include_review=True)
+        self.assertEqual(report["verified_matches"][0]["application_url"], employer)
+        self.assertFalse(fetch.call_args.kwargs["include_mail"])
+        self.assertEqual(self.service.profile()["targets"]["titles"], ["Data Analyst"])
+        self.assertEqual(self.service.profile()["targets"]["freshness_hours"], 24)
+
     def test_queued_excel_write_survives_worksheet_busy_and_restarts(self):
         job = self.verify_job()
         attempt = self.reserve(job)

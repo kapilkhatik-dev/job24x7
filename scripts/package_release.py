@@ -12,6 +12,9 @@ CORE = (
     ".mcp.json", "mcp.json", "mcp.codex.json", "plugin.json", "pyproject.toml", "README.md", "LICENSE", "Dockerfile",
     "job24x7/profile.example.json", "job24x7/sources.json", "job24x7/employer_boards.json",
     "scripts/package_release.py", "scripts/launch_mcp.py",
+    "CHANGELOG.md", "CONTRIBUTING.md", "demo/shortlist.md", "demo/Applications.xlsx",
+    "docs/setup.md", "docs/sources.md", "docs/safety.md", "docs/architecture.md", "docs/roadmap.md",
+    ".github/workflows/ci.yml", ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/ISSUE_TEMPLATE/source_request.yml",
 )
 
 

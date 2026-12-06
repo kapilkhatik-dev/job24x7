@@ -285,6 +285,8 @@ def normalize(source, item, checked_at):
         "arbeitnow": ("created_at", "ats_created"),
         "greenhouse": ("first_published", "employer_first_published"),
         "lever": ("createdAt", "ats_created"),
+        "workable": ("published_on", "source_published"),
+        "smartrecruiters": ("releasedDate", "source_released"),
         "ashby": ("publishedAt", "last_published"),
     }.get(adapter, ("", "unknown"))
     posted_at = iso_instant(item.get(timestamp_field))
@@ -336,6 +338,30 @@ def normalize(source, item, checked_at):
         description = plain(item.get("descriptionPlain", item.get("description", ""))) + " " + " ".join(plain(part.get("content", "")) for part in item.get("lists", []) if isinstance(part, dict))
         work_mode = item.get("workplaceType", "") or infer_work_mode(location)
         published, source_id = iso_day(item.get("createdAt")), item.get("id", application)
+    elif adapter == "workable":
+        if item.get("state") not in (None, "published"):
+            return None
+        title, company = item.get("title", ""), source.get("company", "")
+        source_url = item.get("url") or item.get("shortlink") or ""
+        application = item.get("application_url") or source_url
+        location = ", ".join(plain(item.get(field)) for field in ("city", "country") if item.get(field)) or "Not stated"
+        work_mode = "Remote" if item.get("telecommuting") is True else infer_work_mode(location)
+        description = item.get("description", "")
+        published, source_id = iso_day(item.get("published_on")), item.get("shortcode", application)
+    elif adapter == "smartrecruiters":
+        if item.get("visibility") not in (None, "PUBLIC"):
+            return None
+        title = item.get("name", "")
+        company_data = item.get("company") or {}
+        company = company_data.get("name") or source.get("company", "")
+        slug, source_id = valid_slug(source["slug"]), valid_slug(str(item.get("id") or ""))
+        application = source_url = f"https://jobs.smartrecruiters.com/{slug}/{source_id}"
+        location_data = item.get("location") or {}
+        location = (plain(location_data.get("fullLocation")) or
+                    ", ".join(plain(location_data.get(field)) for field in ("city", "country") if location_data.get(field))
+                    or "Not stated")
+        work_mode = "Remote" if location_data.get("remote") is True else infer_work_mode(location)
+        description, published = "", iso_day(item.get("releasedDate"))
     elif adapter == "ashby":
         if item.get("isListed") is False:
             return None
@@ -681,6 +707,15 @@ def endpoint_urls(source):
         slug = valid_slug(source["slug"])
         domain = "api.eu.lever.co" if source.get("region") == "EU" else "api.lever.co"
         yield f"https://{domain}/v0/postings/{slug}?mode=json"
+    elif adapter == "workable":
+        slug = valid_slug(source["slug"])
+        yield f"https://www.workable.com/api/accounts/{slug}?details=true"
+    elif adapter == "smartrecruiters":
+        slug = valid_slug(source["slug"])
+        page_size = 50
+        for page in range(min(max(int(source.get("max_pages", 1)), 1), 3)):
+            query = urlencode({"limit": page_size, "offset": page * page_size})
+            yield f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?{query}"
     elif adapter == "ashby":
         slug = valid_slug(source["slug"])
         yield f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
@@ -699,7 +734,7 @@ def extract_items(adapter, data):
         if not isinstance(data, list):
             raise SourceError("Expected Lever JSON list")
         return data
-    key = "data" if adapter == "arbeitnow" else "jobs"
+    key = {"arbeitnow": "data", "smartrecruiters": "content"}.get(adapter, "jobs")
     if not isinstance(data, dict) or key not in data or not isinstance(data[key], list):
         raise SourceError(f"Expected JSON object with {key} list; source/schema failure")
     return data[key]

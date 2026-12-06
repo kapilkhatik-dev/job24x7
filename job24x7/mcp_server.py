@@ -15,6 +15,12 @@ server = FastMCP("job24x7")
 work = Workflow()
 
 
+@server.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
+def initialize_profile() -> dict[str, Any]:
+    """Create a private profile and default local tracker after the operator chooses local setup."""
+    return work.init()
+
+
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
 def profile_status() -> dict[str, Any]:
     """Check missing setup fields and the saved CV path without returning contact values."""
@@ -61,6 +67,12 @@ def verify_job(
 def prepare_application(job_id: str, fields: list[dict[str, Any]], country: str | None = None) -> dict:
     """Return approved candidate data only for the observed fields. Output may contain private data."""
     return work.prepare(job_id, fields, country)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def dry_run_application(job_id: str, fields: list[dict[str, Any]], country: str | None = None) -> dict[str, Any]:
+    """Preview which fields can be filled. Does not return values or reserve or submit an application."""
+    return work.dry_run(job_id, fields, country)
 
 
 @server.tool(annotations=ToolAnnotations(destructiveHint=False))

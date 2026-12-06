@@ -8,6 +8,7 @@ dist/
 .env
 .env.*
 *.xlsx
+!demo/Applications.xlsx
 *.sqlite3*
 *.eml
 .job24x7/

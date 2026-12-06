@@ -78,5 +78,49 @@
     "company": "Databricks",
     "platform": "greenhouse",
     "include_content": false
+  },
+  {
+    "name": "Lever / Spotify",
+    "adapter": "lever",
+    "slug": "spotify",
+    "company": "Spotify",
+    "platform": "lever"
+  },
+  {
+    "name": "Lever / Palantir",
+    "adapter": "lever",
+    "slug": "palantir",
+    "company": "Palantir",
+    "platform": "lever"
+  },
+  {
+    "name": "Workable / Netguru",
+    "adapter": "workable",
+    "slug": "netguru",
+    "company": "Netguru",
+    "platform": "workable"
+  },
+  {
+    "name": "Workable / Yodeck",
+    "adapter": "workable",
+    "slug": "yodeck",
+    "company": "Yodeck",
+    "platform": "workable"
+  },
+  {
+    "name": "SmartRecruiters / Bosch",
+    "adapter": "smartrecruiters",
+    "slug": "BoschGroup",
+    "company": "Bosch",
+    "platform": "smartrecruiters",
+    "max_pages": 2
+  },
+  {
+    "name": "SmartRecruiters / Western Digital",
+    "adapter": "smartrecruiters",
+    "slug": "WesternDigital",
+    "company": "Western Digital",
+    "platform": "smartrecruiters",
+    "max_pages": 2
   }
 ]

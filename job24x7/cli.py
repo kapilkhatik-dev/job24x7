@@ -5,8 +5,11 @@ import json
 import sqlite3
 import sys
 import time
+from datetime import timedelta
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
+from .collect_jobs import now_utc
 from .google_tracker import TrackerError
 from .profile import WorkflowError, read_json
 from .workflow import Workflow
@@ -24,6 +27,14 @@ def make_parser():
     init.add_argument("--gid", type=int, default=0)
     commands.add_parser("profile-status", help="Show which CV and search setup details are missing")
     commands.add_parser("save-profile", help="Save only confirmed candidate details").add_argument("input", type=Path)
+    commands.add_parser("demo", help="Run an entirely synthetic search offline")
+    search = commands.add_parser("search", help="Fetch and rank jobs without an agent")
+    search.add_argument("--title", action="append", default=[], help="Target role. Repeat for another role.")
+    search.add_argument("--hours", type=int, help="Rolling posting window in hours")
+    search.add_argument("--limit", type=int, default=20)
+    search.add_argument("--include-review", action="store_true", help="Include leads needing date or level evidence")
+    commands.add_parser("audit", help="Read local submission and tracker evidence").add_argument("--job-id")
+    commands.add_parser("dry-run", help="Preview available form answers without exposing values").add_argument("input", type=Path)
     commands.add_parser("collect", help="Fetch feeds and import alerts").add_argument("--no-mail", action="store_true")
     watch = commands.add_parser("watch", help="Keep fetching and retry queued tracker updates")
     watch.add_argument("--interval", type=int, default=1800, help="Seconds between cycles, at least 900")
@@ -42,6 +53,27 @@ def make_parser():
 
 def print_json(result, stream=None):
     print(json.dumps(result, ensure_ascii=True, indent=2), file=stream, flush=True)
+
+
+def demo():
+    """Exercise the actual candidate and date rules with fictional records."""
+    with TemporaryDirectory(prefix="job24x7-demo-") as folder:
+        work = Workflow(Path(folder))
+        work.init()
+        work.save_profile({"targets": {"titles": ["Data Analyst"], "career_stage": "fresher",
+                                       "levels": ["entry", "junior"], "freshness_hours": 24}}, confirmed=True)
+        now = now_utc()
+        for slug, title, age in (("atlas", "Junior Data Analyst", 6), ("birch", "Graduate Data Analyst", 10),
+                                 ("cedar", "Junior Data Analyst", None)):
+            date = (now - timedelta(hours=age)).isoformat() if age is not None else None
+            work.verify(f"https://{slug}.example/jobs/1", f"{slug.title()} Example", title, True,
+                        "Synthetic demo record.", posted_at=date)
+        return {
+            "mode": "offline synthetic demo",
+            "posting_window_hours": 24,
+            "verified_matches": work.list_jobs("fresh", 20, ranked=True),
+            "review_leads": work.list_jobs("review", 20, ranked=True),
+        }
 
 
 def main(argv=None):
@@ -64,6 +96,17 @@ def main(argv=None):
             if not isinstance(payload, dict):
                 raise WorkflowError("The command input must be a JSON object.")
             result = work.save_profile(**payload)
+        elif args.command == "demo":
+            result = demo()
+        elif args.command == "search":
+            result = work.search(args.title, args.hours, args.limit, args.include_review)
+        elif args.command == "audit":
+            result = work.audit(args.job_id)
+        elif args.command == "dry-run":
+            payload = read_json(args.input)
+            if not isinstance(payload, dict):
+                raise WorkflowError("The command input must be a JSON object.")
+            result = work.dry_run(**payload)
         elif args.command == "collect":
             result = work.fetch(not args.no_mail)
         elif args.command == "watch":

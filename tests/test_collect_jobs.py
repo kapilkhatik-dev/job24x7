@@ -137,7 +137,8 @@ class CollectorTests(unittest.TestCase):
         payload = {"sources": [disabled]}
         configured.write_text(json.dumps(payload), encoding="utf-8-sig")
         merged = collector.load_source_config(configured)["sources"]
-        self.assertEqual(len(merged), 10)
+        self.assertEqual({item["adapter"] for item in merged},
+                         {"greenhouse", "lever", "workable", "smartrecruiters"})
         self.assertEqual([item for item in merged if item["slug"] == "nearform"], [disabled])
         self.assertTrue(any(item["slug"] == "grafanalabs" for item in merged))
         payload["include_default_boards"] = False
@@ -159,6 +160,27 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(collector.is_fresh(dated, 168, now))
         self.assertEqual(dated["date_evidence_url"], "https://boards-api.greenhouse.io/v1/boards/employer/jobs/123")
         self.assertEqual(list(collector.endpoint_urls(source)), ["https://boards-api.greenhouse.io/v1/boards/employer/jobs"])
+
+    def test_public_workable_and_smartrecruiters_adapters_keep_reported_dates_as_leads(self):
+        now = collector.now_utc().isoformat()
+        workable = {"name": "Netguru", "adapter": "workable", "slug": "netguru", "company": "Netguru"}
+        first = {"title": "Data Analyst", "shortcode": "SYNTHETIC", "state": "published",
+                 "url": "https://apply.workable.com/netguru/j/SYNTHETIC/", "published_on": now}
+        self.assertEqual(collector.extract_items("workable", {"jobs": [first]}), [first])
+        published = collector.normalize(workable, first, now)
+        self.assertEqual(published["posted_basis"], "source_published")
+        self.assertFalse(collector.is_fresh(published, 168))
+        self.assertIsNone(collector.normalize(workable, {**first, "state": "draft"}, now))
+
+        smart = {"name": "Bosch", "adapter": "smartrecruiters", "slug": "BoschGroup", "max_pages": 2}
+        second = {"id": "1234", "name": "Graduate Data Analyst", "visibility": "PUBLIC",
+                  "releasedDate": now, "location": {"city": "London", "country": "GB", "remote": True}}
+        self.assertEqual(collector.extract_items("smartrecruiters", {"content": [second]}), [second])
+        released = collector.normalize(smart, second, now)
+        self.assertEqual(released["application_url"], "https://jobs.smartrecruiters.com/BoschGroup/1234")
+        self.assertEqual(released["posted_basis"], "source_released")
+        self.assertFalse(collector.is_fresh(released, 168))
+        self.assertTrue(list(collector.endpoint_urls(smart))[1].endswith("limit=50&offset=50"))
 
     def test_source_health_distinguishes_http_error_from_empty(self):
         config = {"sources": [{"name": "Remotive", "adapter": "remotive"}]}

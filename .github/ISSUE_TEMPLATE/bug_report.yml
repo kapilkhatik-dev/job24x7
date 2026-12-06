@@ -1,0 +1,23 @@
+name: Bug report
+description: Report a reproducible Job24x7 problem
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version and environment
+      placeholder: "v0.4.0, Windows, CLI"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Provide redacted or fictional data.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Expected and observed behavior
+    validations:
+      required: true

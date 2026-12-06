@@ -165,10 +165,11 @@ class Workflow:
         path = self.home / "discovery" / "state.sqlite3"
         return closing(sqlite3.connect(path)) if path.is_file() else None
 
-    def fetch(self, include_mail=True):
+    def fetch(self, include_mail=True, targets=None):
         profile = self.profile()
         config = load_source_config(self.sources_file)
-        targets = discovery_targets(profile)
+        if targets is None:
+            targets = discovery_targets(profile)
         config["candidate_targets"] = targets
         if targets.get("titles") or targets.get("related_titles"):
             for source in config["sources"]:
@@ -209,8 +210,9 @@ class Workflow:
                     return json.loads(match[0])
         raise WorkflowError("Unknown job ID. Fetch jobs first or verify a specific employer link.")
 
-    def list_jobs(self, scope="fresh", limit=25, hours=None):
-        targets = discovery_targets(self.profile())
+    def list_jobs(self, scope="fresh", limit=25, hours=None, *, targets=None, ranked=False):
+        if targets is None:
+            targets = discovery_targets(self.profile())
         hours = posting_hours(targets.get("freshness_hours"), hours)
         if scope not in {"fresh", "review", "all"} or type(limit) is not int or not 1 <= limit <= 100:
             raise WorkflowError("Scope must be fresh, review, or all. Limit must be 1 to 100.")
@@ -245,7 +247,38 @@ class Workflow:
             if identity in application_states:
                 item["application"] = "submitted" if application_states[identity] else "attempt reserved"
             selected.append(item)
-        return sorted(selected, key=lambda job: job["posted_at"] or job["last_observed_at"] or "", reverse=True)[:limit]
+        title_rank = {"primary": 3, "related": 2, "suggested": 1}
+        selected.sort(key=lambda job: (
+            title_rank.get(job["title_match"], 0) if ranked else 0,
+            job["experience_fit"] == "match" if ranked else False,
+            job["posted_at"] or job["last_observed_at"] or "",
+        ), reverse=True)
+        return selected[:limit]
+
+    def search(self, titles, hours=None, limit=20, include_review=False):
+        if not 1 <= limit <= 100:
+            raise WorkflowError("Limit must be 1 to 100.")
+        self.init()
+        profile = self.profile()
+        preferences = dict(profile.get("targets", {}))
+        if titles:
+            preferences.update(titles=titles, related_titles=None)
+        if not preferences.get("titles"):
+            raise WorkflowError("Pass at least one --title or set candidate target titles.")
+        window = posting_hours(preferences.get("freshness_hours"), hours)
+        preferences["freshness_hours"] = window
+        targets = discovery_targets({**profile, "targets": preferences})
+        health = self.fetch(include_mail=False, targets=targets)
+        result = {
+            "posting_window_hours": window,
+            "unique_listings_fetched": health["unique_seen_this_run"],
+            "source_health": [{"source": row["source"], "status": row["status"], "received": row["fetched"]}
+                              for row in health["sources"]],
+            "verified_matches": self.list_jobs("fresh", limit, window, targets=targets, ranked=True),
+        }
+        if include_review:
+            result["review_leads"] = self.list_jobs("review", limit, window, targets=targets, ranked=True)
+        return result
 
     def verify(self, url, company, title, is_open, evidence, job_id=None, posted_at=None, location=None,
                level=None, minimum_relevant_years=None):
@@ -296,6 +329,36 @@ class Workflow:
         plan["job_id"] = job_id
         plan["application_url"] = job["application_url"]
         return plan
+
+    def dry_run(self, job_id, fields, country=None):
+        plan = self.prepare(job_id, fields, country)
+        return {
+            "job_id": job_id, "dry_run": True, "ready": plan["ready"],
+            "answers_available": [{"id": answer["id"], "source": answer["source"]} for answer in plan["answers"]],
+            "blocked": plan["blocked"], "skipped": plan["skipped"],
+        }
+
+    def audit(self, job_id=None):
+        with self.private_db() as connection:
+            rows = connection.execute(
+                "SELECT job_id,attempt_id,data,receipt FROM attempts WHERE ? IS NULL OR job_id=? ORDER BY rowid DESC",
+                (job_id, job_id),
+            ).fetchall()
+            pending = {key for (key,) in connection.execute("SELECT event_id FROM outbox WHERE sent=0")}
+        report = []
+        for job_id, attempt_id, data, receipt in rows:
+            context = json.loads(data)
+            row = context["row"]
+            confirmed = json.loads(receipt) if receipt else {}
+            report.append({
+                "job_id": job_id, "attempt_id": attempt_id, "company": row["company"], "title": row["job_title"],
+                "form_host": urlsplit(context["form_url"]).hostname, "cv_version": row["cv_version"],
+                "reserved_at": context["reserved_at"], "submission": "confirmed" if receipt else "reserved",
+                "applied_on": confirmed.get("date_applied"), "proof": confirmed.get("submission_proof"),
+                "tracker_pending": any(key == f"submit-{attempt_id}" or key.startswith(f"response-{attempt_id}-")
+                                       for key in pending),
+            })
+        return report
 
     def begin(self, job_id, form_url, authorization, cv_version=None):
         job = self.get(job_id)

@@ -1,0 +1,18 @@
+name: Public source request
+description: Suggest an employer board or a supported read-only endpoint
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Public employer board and provider
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Official public API documentation
+  - type: textarea
+    id: date
+    attributes:
+      label: Date fields and examples
+      description: Explain which field represents first publication, if documented.
