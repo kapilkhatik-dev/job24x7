@@ -4,28 +4,35 @@ from __future__ import annotations
 
 import argparse
 import csv
-from datetime import datetime, timedelta, timezone
 import hashlib
 import html
-from importlib.resources import files
 import json
 import os
-from pathlib import Path
-import posixpath
 import re
 import sqlite3
 import sys
 import time
-from urllib.error import HTTPError, URLError
+from datetime import UTC, datetime
+from importlib.resources import files
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from urllib.request import Request, urlopen
-
-import xml.etree.ElementTree as ET
-import zipfile
 
 from .alerts import PLATFORMS, collect_alerts
-from .matching import match_listing, review_match, shortlist_match
+from .matching import (
+    contains_title,
+    match_listing,
+    review_match,
+    shortlist_match,
+    title_words,
+)
 from .profile import posting_hours
+from .publication import (
+    DATE_EVIDENCE_FIELDS,
+    greenhouse_evidence_url,
+    has_original_evidence,
+)
+from .source_http import Fetcher, SourceError
+from .workbook_import import workbook_rows as read_workbook_rows
 
 EXPORT_FIELDS = [
     "job_id", "company", "title", "location", "work_mode", "eligibility",
@@ -34,26 +41,13 @@ EXPORT_FIELDS = [
     "priority", "matched_skills", "relevance", "country_restrictions",
     "timezone_restrictions", "relocation", "visa_sponsorship", "source",
     "source_url", "published_date", "posted_at", "posted_basis", "platform", "last_checked", "notes",
-    "date_evidence_url", "title_match", "experience_level", "experience_fit", "minimum_relevant_years", "experience_reason",
+    "date_evidence_url", "date_evidence_source", "title_match", "experience_level", "experience_fit", "minimum_relevant_years", "experience_reason",
     "relevance_reason", "source_credit",
 ]
 HUMAN_FIELDS = {"application_status", "followup_status", "date_applied", "followup_due", "notes"}
 APPLICATION_STATUSES = ["New", "Shortlisted", "Applied", "Interviewing", "Offer", "Rejected", "Withdrawn", "Closed"]
 FOLLOWUP_STATUSES = ["Not due", "Due", "Sent", "No response", "Not needed"]
-UTC = timezone.utc
-SKILL_PATTERNS = {
-    "Python": r"\bpython\b", "SQL": r"\bsql\b", "FastAPI": r"\bfastapi\b",
-    "Flask": r"\bflask\b", "PostgreSQL": r"\b(postgres|postgresql)\b",
-    "Redis": r"\bredis\b", "Docker": r"\bdocker\b", "AWS": r"\b(aws|amazon web services)\b",
-    "RAG": r"\b(rag|retrieval.augmented generation)\b", "LLM": r"\b(llms?|large language models?)\b",
-    "LangChain": r"\blangchain\b", "LangGraph": r"\blanggraph\b",
-    "MCP": r"\b(mcp|model context protocol)\b", "Scrapy": r"\bscrapy\b",
-    "Playwright": r"\bplaywright\b", "Pandas": r"\bpandas\b",
-    "Hugging Face": r"\bhugging\s?face\b",
-}
-TARGET = re.compile(r"\b(python|back.?end|software engineer|software developer|applied ai|ai engineer|ai platform|ai application|ai developer|ai software|ai/ml|ml engineer|ml platform|machine learning engineer|generative ai|llm|data engineer|agentic)\b", re.I)
-NON_TARGET = re.compile(r"\b(intern(ship)?|sales|recruiter|marketing|account executive|ai trainer|data annotator|subject matter expert|aerodynamics|accountant|nurse)\b", re.I)
-WORLDWIDE = re.compile(r"\b(worldwide|world.?wide|anywhere in the world|global remote|remote / global|remote global)\b", re.I)
+WORLDWIDE = re.compile(r"\b(worldwide|world.?wide|anywhere in the world|global remote|remote / global|remote global)\b", re.IGNORECASE)
 COUNTRY_NAMES = {
     "india": "India", "in": "India", "us": "United States", "usa": "United States",
     "united states": "United States", "united states of america": "United States",
@@ -61,10 +55,6 @@ COUNTRY_NAMES = {
     "de": "Germany", "germany": "Germany", "ca": "Canada", "canada": "Canada",
     "nl": "Netherlands", "netherlands": "Netherlands", "au": "Australia", "australia": "Australia",
 }
-
-
-class SourceError(Exception):
-    """A failed source must never look like a healthy empty response."""
 
 
 def now_utc():
@@ -83,7 +73,7 @@ def iso_day(value=None):
     if not text:
         return ""
     try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).date().isoformat()
+        return datetime.fromisoformat(text).date().isoformat()
     except ValueError:
         return text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", text) else ""
 
@@ -96,14 +86,14 @@ def iso_instant(value):
         if isinstance(value, (int, float)):
             parsed = datetime.fromtimestamp(value / 1000 if value > 10**11 else value, UTC)
         else:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(str(value))
         return parsed.astimezone(UTC).isoformat() if parsed.utcoffset() is not None else ""
     except (ValueError, TypeError, OSError, OverflowError):
         return ""
 
 
 def is_fresh(record, hours=24, now=None):
-    if record.get("posted_basis") != "employer_first_published":
+    if not has_original_evidence(record):
         return False
     instant = iso_instant(record.get("posted_at"))
     if not instant:
@@ -169,7 +159,7 @@ def location_countries(location):
         (r"\baustralia\b", "Australia"), (r"\bfrance\b", "France"),
         (r"\bsingapore\b", "Singapore"), (r"\bjapan\b", "Japan"),
     ]:
-        if re.search(pattern, text, re.I):
+        if re.search(pattern, text, re.IGNORECASE):
             matches.append(country)
     return matches
 
@@ -204,7 +194,7 @@ def evidence_flag(text, subject):
     return "Yes (listing text; verify)" if re.search(positive, lowered) else "Unknown"
 
 
-def assess_eligibility(location, work_mode, countries=None, timezones=None, structured=False, country="India", offset=5.5):
+def assess_eligibility(location, work_mode, countries=None, timezones=None, structured=False, country="", offset=None):
     countries_raw = values_list(countries)
     country_values = [COUNTRY_NAMES.get(str(x).strip().lower(), plain(x)) for x in countries_raw]
     parsed_offsets = [utc_offset(x) for x in values_list(timezones)]
@@ -212,11 +202,11 @@ def assess_eligibility(location, work_mode, countries=None, timezones=None, stru
     country_text = "; ".join(country_values) if country_values else ("Worldwide (feed field)" if structured and countries is not None else "Not stated")
     tz_text = "; ".join(offset_label(x) for x in parsed_offsets) if parsed_offsets else ("Unrestricted (feed field)" if structured and timezones is not None else "Not stated")
     location_text = plain(location)
-    if parsed_offsets and (offset is None or not any(abs(x - offset) < .01 for x in parsed_offsets)):
+    if parsed_offsets and offset is not None and not any(abs(x - offset) < .01 for x in parsed_offsets):
         eligibility = "Timezone restricted; review"
-    elif country_values and not any(x.casefold() == country.casefold() for x in country_values):
+    elif country and country_values and not any(x.casefold() == country.casefold() for x in country_values):
         eligibility = "Location restricted; review relocation"
-    elif any(x.casefold() == country.casefold() for x in country_values) or (country and re.search(r"\b" + re.escape(country) + r"\b", location_text, re.I)):
+    elif any(x.casefold() == country.casefold() for x in country_values) or (country and re.search(r"\b" + re.escape(country) + r"\b", location_text, re.IGNORECASE)):
         eligibility = country + " location allowed; verify employer"
     elif (structured and countries is not None and not country_values) or WORLDWIDE.search(location_text):
         eligibility = "Worldwide signal; verify employer"
@@ -225,53 +215,21 @@ def assess_eligibility(location, work_mode, countries=None, timezones=None, stru
     return country_text, tz_text, eligibility
 
 
-def classify(title, description, eligibility):
-    combined = plain(title) + " " + plain(description)
-    matched = [skill for skill, pattern in SKILL_PATTERNS.items() if re.search(pattern, combined, re.I)]
-    title_lower = title.lower()
-    relevant = bool(TARGET.search(title)) and not bool(NON_TARGET.search(title))
-    if re.search(r"\b(applied ai|ai engineer|ai platform|ai application|ai developer|ai software|ai/ml|generative ai|llm|agentic)\b", title_lower):
-        family = "Applied AI"
-    elif re.search(r"\b(ml engineer|machine learning engineer)\b", title_lower):
-        family = "ML Engineering"
-    elif re.search(r"\bdata engineer", title_lower):
-        family = "Data Engineering"
-    elif relevant:
-        family = "Python/Backend"
+def classify(title, description, eligibility, role_terms=(), exclude_terms=(), candidate_skills=()):
+    normalized_title = title_words(title)
+    combined = title_words(f"{title} {plain(description)}")
+    matched = [skill for skill in candidate_skills if contains_title(combined, skill)]
+    if any(contains_title(normalized_title, term) for term in exclude_terms):
+        relevance, priority, reason = "Excluded", "Excluded", "Title matches a configured exclusion"
+    elif role_terms and not any(contains_title(normalized_title, term) for term in role_terms):
+        relevance, priority, reason = "Excluded", "Excluded", "Title outside configured role terms"
+    elif "restricted" in eligibility.casefold() or eligibility.startswith("Unknown"):
+        relevance, priority, reason = "Relevant", "Review", "Confirm location or timezone eligibility"
+    elif matched:
+        relevance, priority, reason = "Relevant", "High", "Listing contains candidate skills"
     else:
-        family = "Other"
-    reasons = []
-    if not relevant:
-        priority = "Excluded"
-        reasons.append("Title outside configured engineering families or non-target role")
-    else:
-        reasons.append("Target engineering title")
-        if family == "Applied AI" and ("Python" in matched or any(x in matched for x in ("RAG", "LLM", "LangGraph", "MCP"))):
-            priority = "High"
-            reasons.append("Applied AI integration signals in the listing")
-        elif family == "Python/Backend" and "Python" in matched:
-            priority = "High"
-            reasons.append("Python/back-end match")
-        else:
-            priority = "Medium"
-            reasons.append("Review actual stack and responsibility requirements")
-        if family == "ML Engineering" or re.search(r"\b(training models from scratch|train models from scratch|research scientist|phd required|ph\.d\.? required)\b", combined, re.I):
-            priority = "Review"
-            reasons.append("Check the employer's training and research requirements")
-        if "restricted" in eligibility.lower() or eligibility.startswith("Unknown"):
-            priority = "Review"
-            reasons.append("Location, authorization or timezone needs employer review")
-        if re.search(r"\b(staff|principal|director|head of|engineering manager)\b", title, re.I):
-            priority = "Review"
-            reasons.append("Check the seniority or management scope")
-        if re.search(r"\b(junior|graduate|entry.level|lead)\b", title, re.I):
-            priority = "Review"
-            reasons.append("Junior/graduate or lead scope needs review against the candidate experience profile")
-        senior_years = re.findall(r"\b(\d{1,2})\s*\+?\s*(?:years|yrs)\b", plain(description).lower())
-        if any(int(x) >= 7 for x in senior_years):
-            priority = "Review"
-            reasons.append("Listing mentions 7+ years; verify required versus preferred experience")
-    return family, priority, "; ".join(matched), "Relevant" if relevant else "Excluded", "; ".join(reasons)
+        relevance, priority, reason = "Relevant", "Medium", "Review the role requirements"
+    return "", priority, "; ".join(matched), relevance, reason
 
 
 def normalize(source, item, checked_at):
@@ -385,17 +343,10 @@ def normalize(source, item, checked_at):
         location, work_mode, countries, timezones, structured,
         source.get("country_name", ""), source.get("timezone_offset"),
     )
-    family, priority, skills, relevance, reason = classify(plain(title), description, eligibility)
-    target_terms = source.get("role_terms", [])
-    if target_terms and adapter != "alerts":
-        matches = any(str(term).casefold() in plain(title).casefold() for term in target_terms)
-        if not matches:
-            relevance, priority, reason = "Excluded", "Excluded", "Title outside candidate targets"
-        elif relevance == "Excluded" and not NON_TARGET.search(plain(title)):
-            relevance, priority, reason = "Relevant", "Review", "Configured candidate target"
-    excludes = source.get("exclude_terms", [])
-    if any(str(term).casefold() in plain(title).casefold() for term in excludes):
-        relevance, priority, reason = "Excluded", "Excluded", "Title matches the candidate exclusions"
+    family, priority, skills, relevance, reason = classify(
+        plain(title), description, eligibility,
+        source.get("role_terms", []), source.get("exclude_terms", []), source.get("candidate_skills", []),
+    )
     if adapter == "alerts":
         relevance, priority, reason = "Needs review", "Review", "Alert link; verify the employer listing and posting time"
     listing_text = plain(title) + " " + plain(description)
@@ -420,16 +371,17 @@ def normalize(source, item, checked_at):
     }
     if adapter == "greenhouse" and posted_at and source.get("slug") and str(source_id).isdigit():
         slug = valid_slug(source["slug"])
-        record["date_evidence_url"] = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{source_id}"
+        record["date_evidence_url"] = greenhouse_evidence_url(slug, source_id)
+        record["date_evidence_source"] = "greenhouse_api"
     record["_expiry_date"] = iso_day(item.get("expiryDate")) if adapter == "himalayas" else ""
     return record
 
 
 def infer_work_mode(location):
     location = plain(location)
-    if re.search(r"\b(remote|home.based|worldwide)\b", location, re.I):
+    if re.search(r"\b(remote|home.based|worldwide)\b", location, re.IGNORECASE):
         return "Remote"
-    return "Hybrid" if re.search(r"\bhybrid\b", location, re.I) else "Not stated; verify"
+    return "Hybrid" if re.search(r"\bhybrid\b", location, re.IGNORECASE) else "Not stated; verify"
 
 
 def open_database(path):
@@ -462,11 +414,9 @@ def upsert_record(connection, incoming, discovered_on):
         old = json.loads(previous[0])
         if record.get("_adapter") == "alerts" and old.get("_adapter") not in (None, "alerts"):
             record = {**old, "_attributions": record["_attributions"]}
-        if old.get("posted_basis") == "employer_first_published":
-            if record.get("posted_basis") != "employer_first_published" or old.get("posted_verified_url"):
-                for key in ("posted_at", "posted_basis", "published_date", "posted_verified_url", "date_evidence_url"):
-                    if key in old:
-                        record[key] = old[key]
+        if has_original_evidence(old) and not has_original_evidence(record):
+            for key in DATE_EVIDENCE_FIELDS:
+                record[key] = old[key]
         record["first_found"] = old["first_found"]
         for key in HUMAN_FIELDS:
             record[key] = old.get(key, record.get(key, ""))
@@ -519,18 +469,20 @@ def import_seeds(connection, path):
                 break
         previous = connection.execute("SELECT payload FROM opportunities WHERE job_id=?", (identity,)).fetchone()
         existing = json.loads(previous[0]) if previous else {}
-        family, priority, skills, relevance, reason = classify(seed["job_title"], seed.get("skills_match", ""), seed.get("geographic_eligibility", "Unknown; review employer"))
+        _, priority, _, relevance, _ = classify(
+            seed["job_title"], "", seed.get("geographic_eligibility", "Unknown; review employer"),
+        )
+        family = seed.get("job_family", "")
+        skills = seed.get("skills_match", "")
         editorial_priority = seed.get("fit_priority", "")
         if relevance == "Excluded":
             priority = "Excluded"
-        elif editorial_priority.lower().startswith("stretch") or "gap" in editorial_priority.lower():
-            priority = "Review"
-        elif "relocation" in editorial_priority.lower():
+        elif editorial_priority.lower().startswith("stretch") or "gap" in editorial_priority.lower() or "relocation" in editorial_priority.lower():
             priority = "Review"
         elif editorial_priority.lower().startswith("good match"):
             priority = "High"
         visa_text = seed.get("visa_sponsorship", "")
-        visa = "Yes (employer text; verify)" if visa_text.startswith("Yes") else "No (US sponsorship; outside-US EOR may apply)" if "not available" in visa_text.lower() else "Unknown"
+        visa = "Yes (employer text; verify)" if visa_text.startswith("Yes") else "No (employer text; verify)" if "not available" in visa_text.lower() else "Unknown"
         relocation_text = seed.get("relocation_support", "")
         relocation = "Yes (employer text; verify)" if relocation_text.startswith("Yes") else "No" if relocation_text.startswith("No") else "Unknown"
         seed_note = "Reviewed " + seed.get("date_verified", document.get("verified_on", "") if isinstance(document, dict) else "") + ". " + seed.get("gaps_or_checks", "") + " " + seed.get("notes", "") + " Evidence: " + seed.get("eligibility_evidence", "")
@@ -544,7 +496,7 @@ def import_seeds(connection, path):
             "first_found": seed.get("date_found", ""), "last_seen": seed.get("date_verified", ""),
             "job_family": family, "priority": priority, "matched_skills": skills,
             "relevance": relevance, "country_restrictions": seed.get("geographic_eligibility", "Not stated"),
-            "timezone_restrictions": "10:00-14:00 US Eastern core hours; verify DST overlap" if seed.get("company_name") == "Enveritas" else existing.get("timezone_restrictions", "Not stated"),
+            "timezone_restrictions": seed.get("timezone_restrictions") or existing.get("timezone_restrictions", "Not stated"),
             "relocation": relocation, "visa_sponsorship": visa,
             "source": seed.get("source", "Reviewed employer listing"), "source_url": source_url,
             "published_date": seed.get("date_posted", "") or existing.get("published_date", ""),
@@ -563,113 +515,7 @@ def import_seeds(connection, path):
 
 
 def workbook_rows(path):
-    """Read saved OOXML values only. Does not launch Excel or execute formulas."""
-    if Path(path).suffix.lower() == ".csv":
-        with Path(path).open(encoding="utf-8-sig", newline="") as handle:
-            return list(csv.DictReader(handle))
-    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    rel_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
-    with zipfile.ZipFile(path) as archive:
-        workbook = ET.fromstring(archive.read("xl/workbook.xml"))
-        relationships = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
-        targets = {item.attrib["Id"]: item.attrib["Target"] for item in relationships}
-        selected = next((sheet for sheet in workbook.findall("s:sheets/s:sheet", ns) if sheet.attrib["name"].lower() in {"opportunities", "applications"}), None)
-        if selected is None:
-            raise ValueError("Tracker needs an Opportunities or Applications worksheet")
-        target = targets[selected.attrib[rel_ns]]
-        sheet_path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
-        shared = []
-        if "xl/sharedStrings.xml" in archive.namelist():
-            shared_root = ET.fromstring(archive.read("xl/sharedStrings.xml"))
-            shared = ["".join(item.itertext()) for item in shared_root.findall("s:si", ns)]
-        rows = []
-        for row in ET.fromstring(archive.read(sheet_path)).findall("s:sheetData/s:row", ns):
-            cells = {}
-            for cell in row.findall("s:c", ns):
-                column = re.sub(r"\d", "", cell.attrib.get("r", ""))
-                value_node = cell.find("s:v", ns)
-                value = value_node.text if value_node is not None else ""
-                if cell.attrib.get("t") == "s":
-                    value = shared[int(value)] if value else ""
-                elif cell.attrib.get("t") == "inlineStr":
-                    inline = cell.find("s:is", ns)
-                    value = "".join(inline.itertext()) if inline is not None else ""
-                cells[column] = value or ""
-            rows.append(cells)
-        headers = None
-        result = []
-        aliases = {re.sub(r"[^a-z0-9]", "", key): key for key in EXPORT_FIELDS}
-        aliases.update({"id": "job_id", "datefound": "first_found", "applicationdate": "date_applied", "followupdate": "followup_due"})
-        workbook_props = workbook.find("s:workbookPr", ns)
-        epoch = datetime(1904, 1, 1) if workbook_props is not None and workbook_props.attrib.get("date1904") in {"1", "true"} else datetime(1899, 12, 30)
-        for cells in rows:
-            mapped = {column: aliases.get(re.sub(r"[^a-z0-9]", "", value.lower())) for column, value in cells.items()}
-            if "job_id" in mapped.values() and ("company" in mapped.values() or "title" in mapped.values()):
-                headers = mapped
-                continue
-            if headers is None:
-                continue
-            data = {headers[col]: value for col, value in cells.items() if headers.get(col)}
-            if not data.get("job_id", "").startswith("job_"):
-                continue
-            for key in ("date_applied", "followup_due"):
-                if data.get(key) and re.fullmatch(r"\d+(\.\d+)?", str(data[key])):
-                    data[key] = (epoch + timedelta(days=float(data[key]))).date().isoformat()
-            # Present but blank editable fields deliberately clear a previous input.
-            for key in HUMAN_FIELDS:
-                if key in headers.values():
-                    data.setdefault(key, "")
-            result.append(data)
-        if headers is None:
-            raise ValueError("Tracker header containing Job ID and Company/Title was not found")
-        return result
-
-
-class Fetcher:
-    def __init__(self, cache_dir, ttl_hours=24, timeout=25):
-        self.cache_dir = Path(cache_dir)
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.ttl = timedelta(hours=max(0.25, min(float(ttl_hours), 24)))
-        self.timeout = min(25, timeout)
-
-    def get(self, url):
-        path = self.cache_dir / (hashlib.sha256(url.encode()).hexdigest() + ".json")
-        saved = None
-        if path.exists():
-            try:
-                saved = json.loads(path.read_text(encoding="utf-8"))
-                fetched_at = datetime.fromisoformat(saved["fetched_at"])
-                if now_utc() - fetched_at < self.ttl:
-                    return saved["data"], "cached", saved["fetched_at"], "Source cache"
-            except (ValueError, KeyError, TypeError):
-                saved = None
-        failure = ""
-        for attempt in range(2):
-            try:
-                request = Request(url, headers={"User-Agent": "PersonalCareerDiscovery/1.0 (low-volume public API reader)", "Accept": "application/json"})
-                with urlopen(request, timeout=self.timeout) as response:
-                    data = json.load(response)
-                timestamp = now_utc().isoformat()
-                path.write_text(json.dumps({"fetched_at": timestamp, "url": url, "data": data}, ensure_ascii=False), encoding="utf-8")
-                return data, "live", timestamp, ""
-            except HTTPError as error:
-                failure = f"HTTP {error.code}: {error.reason}"
-                if error.code == 429 and attempt == 0:
-                    try:
-                        wait = float(error.headers.get("Retry-After", "5"))
-                    except ValueError:
-                        wait = 5
-                    if 0 <= wait <= 10:
-                        time.sleep(wait)
-                        continue
-                    failure += "; server backoff exceeds 10 seconds, stopped this source"
-                break
-            except (URLError, TimeoutError, OSError, ValueError) as error:
-                failure = f"{type(error).__name__}: {error}"
-                break
-        if saved:
-            return saved["data"], "stale-cache", saved["fetched_at"], failure
-        raise SourceError(failure or "Unknown request failure")
+    return read_workbook_rows(path, EXPORT_FIELDS, HUMAN_FIELDS)
 
 
 def load_source_config(path):
@@ -687,14 +533,17 @@ def endpoint_urls(source):
     """Only documented fixed endpoints; no arbitrary next-link following."""
     adapter = source["adapter"]
     if adapter == "himalayas":
-        for query in source.get("queries", ["python"]):
+        for query in source.get("queries") or [""]:
             for page in range(1, min(int(source.get("max_pages", 1)), 3) + 1):
-                params = {"q": query, "sort": "recent", "page": page}
+                params = {"sort": "recent", "page": page}
+                if query:
+                    params["q"] = query
                 if source.get("country_code"):
                     params["country"] = source["country_code"]
                 yield "https://himalayas.app/jobs/api/search?" + urlencode(params)
     elif adapter == "remotive":
-        yield "https://remotive.com/api/remote-jobs?category=software-dev"
+        params = {"category": source["category"]} if source.get("category") else {}
+        yield "https://remotive.com/api/remote-jobs" + ("?" + urlencode(params) if params else "")
     elif adapter == "arbeitnow":
         domain = "www.arbeitnow.co.uk" if source.get("country") == "UK" else "www.arbeitnow.com"
         for page in range(1, min(int(source.get("max_pages", 1)), 3) + 1):
@@ -709,7 +558,7 @@ def endpoint_urls(source):
         yield f"https://{domain}/v0/postings/{slug}?mode=json"
     elif adapter == "workable":
         slug = valid_slug(source["slug"])
-        yield f"https://www.workable.com/api/accounts/{slug}?details=true"
+        yield f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true"
     elif adapter == "smartrecruiters":
         slug = valid_slug(source["slug"])
         page_size = 50
@@ -801,7 +650,7 @@ def collect(config, output_dir, offline=False, tracker_path=None, seed_jobs=None
                 if alert_rows[platform] and any(source.get("platform") == platform and source.get("enabled", True) for source in sources):
                     sources.insert(0, {"name": PLATFORMS[platform], "adapter": "alerts", "platform": platform})
         for configured in sources:
-            source = {**{key: config[key] for key in ("country_name", "country_code", "timezone_offset", "role_terms", "exclude_terms") if key in config}, **configured}
+            source = {**{key: config[key] for key in ("country_name", "country_code", "timezone_offset", "role_terms", "exclude_terms", "candidate_skills") if key in config}, **configured}
             if not source.get("enabled", True):
                 continue
             source_health = {"source": source["name"], "status": "pending", "fetched": 0, "normalized": 0, "requests": [], "error": ""}
@@ -894,7 +743,7 @@ def main(argv=None):
         for source in summary["sources"]:
             print(f"{source['source']}: {source['status']}; rows={source['fetched']}; {source.get('error', '')}")
         return 2 if any(item["status"] in {"error", "partial-error", "stale-cache", "partial-row-error"} for item in summary["sources"]) else 0
-    except (OSError, ValueError, KeyError, sqlite3.Error, zipfile.BadZipFile, ET.ParseError) as error:
+    except (OSError, ValueError, KeyError, sqlite3.Error) as error:
         print(f"Discovery failed: {error}", file=sys.stderr)
         return 1
 

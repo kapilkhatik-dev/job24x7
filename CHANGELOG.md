@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.0
+
+- Require a one-time reviewer signature for every application reservation. Set up a reviewer key before reserving applications after upgrading.
+- Use original timestamps from the public Greenhouse API for verified freshness and keep manual observations in review.
+- Default new Google trackers to a dedicated service account and support native OAuth vaults on macOS and Linux.
+- Isolate malformed alerts, accept LinkedIn email job links, limit source responses to 10 MiB, and harden tracker XML parsing.
+- Keep application writes available during tracker sync and back up Excel trackers before the first update.
+- Use candidate-driven title and skill matching and extend the default board catalog.
+
 ## v0.4.1
 
 - Fixed a Windows CI assertion to compare resolved paths when the runner supplies a short path.

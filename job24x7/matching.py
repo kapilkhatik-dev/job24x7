@@ -3,7 +3,7 @@
 import re
 
 from .profile import CAREER_LEVELS
-
+from .publication import has_original_evidence
 
 LEVEL_PATTERNS = {
     "internship": r"\b(intern(?:ship)?|co[\s-]?op)\b",
@@ -52,7 +52,7 @@ def discovery_targets(profile):
 
 
 def title_level(title):
-    signals = [level for level, pattern in LEVEL_PATTERNS.items() if re.search(pattern, title, re.I)]
+    signals = [level for level, pattern in LEVEL_PATTERNS.items() if re.search(pattern, title, re.IGNORECASE)]
     if set(signals) <= {"entry", "junior"} and signals:
         return signals[0]
     return signals[0] if len(signals) == 1 else None
@@ -89,9 +89,7 @@ def match_listing(job, targets):
     levels = targets.get("levels") or CAREER_LEVELS.get(targets.get("career_stage"))
     minimum = job.get("minimum_relevant_years")
     relevant_years = targets.get("relevant_experience_years")
-    if level == "internship" and (levels is None or "internship" not in levels):
-        fit, reason = "outside_target", "Internships are outside the chosen levels"
-    elif levels and level and level not in levels:
+    if levels and level and level not in levels:
         fit, reason = "outside_target", "Employer level is outside the chosen levels"
     elif minimum is not None and relevant_years is not None and relevant_years < minimum:
         fit, reason = "outside_target", "Employer minimum exceeds confirmed relevant experience"
@@ -122,6 +120,6 @@ def shortlist_match(job):
 def review_match(job, in_window):
     if job["relevance"] == "Excluded" or job["experience_fit"] == "outside_target":
         return False
-    if job.get("posted_basis") == "employer_first_published":
+    if has_original_evidence(job):
         return in_window and not shortlist_match(job)
     return True

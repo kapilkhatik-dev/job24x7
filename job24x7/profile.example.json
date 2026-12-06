@@ -44,10 +44,6 @@
   },
   "work_authorization": {},
   "compensation": {},
-  "submission": {
-    "mode": "review_each",
-    "allowed_hosts": []
-  },
   "question_answers": {},
   "job_answers": {}
 }

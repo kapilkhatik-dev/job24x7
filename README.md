@@ -11,7 +11,7 @@ Find and rank jobs from public employer feeds, preview applications, and record 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git installed, run the offline demo. It uses fictional jobs in a temporary profile.
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1" job24x7 demo
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.5.0" job24x7 demo
 ```
 
 | Example shortlist | Posting age | Result |
@@ -25,7 +25,7 @@ See the [sample shortlist](demo/shortlist.md) and [sample Applications.xlsx](dem
 ## Search live without an agent
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1" job24x7 search --title "Applied AI Engineer" --hours 168 --include-review
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.5.0" job24x7 search --title "Applied AI Engineer" --hours 168 --include-review
 ```
 
 The CLI fetches and ranks public listings, prints source health, and stores discoveries under `~/.job24x7`. It creates a local Excel tracker when no tracker is configured. Public discovery requires no mailbox credentials.
@@ -52,7 +52,7 @@ In a new session, invoke `$job24x7` in Codex or `/job24x7:job24x7` in Claude Cod
 
 ## Coverage and safety
 
-Job24x7 bundles **16 employer boards** across Greenhouse, Lever, Workable, and SmartRecruiters, plus Ashby and Himalayas sources. Optional alerts extend coverage to other platforms. Verified results require original employer publication evidence. [Sources and date rules](docs/sources.md)
+Job24x7 bundles **19 employer boards** across Ashby, Greenhouse, Lever, SmartRecruiters, and Workable, plus Himalayas. Optional alerts extend coverage to other platforms. Verified results require an original publication time obtained directly from the employer's public ATS feed. [Sources and date rules](docs/sources.md)
 
 Applications default to per-job approval. Dry runs report which answers are available and which require input. The CLI and MCP server have zero employer submission capability. A supported browser session handles any authorized submission. [Safety, privacy, and audit](docs/safety.md)
 

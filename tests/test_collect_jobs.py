@@ -1,5 +1,6 @@
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -9,6 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 from job24x7 import collect_jobs as collector
+from job24x7 import source_http, workbook_import
 
 
 class CollectorTests(unittest.TestCase):
@@ -65,7 +67,7 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(collector.values_list(0), [0])
         self.assertEqual(collector.utc_offset("UTC+05:30"), 5.5)
         self.assertEqual(collector.utc_offset({"offset": 0}.get("offset")), 0)
-        countries, offsets, result = collector.assess_eligibility("Remote", "Remote", {"name": "India"}, [{"offset": 0}], True)
+        countries, offsets, result = collector.assess_eligibility("Remote", "Remote", {"name": "India"}, [{"offset": 0}], True, offset=5.5)
         self.assertEqual(countries, "India")
         self.assertEqual(offsets, "UTC+00:00")
         self.assertEqual(result, "Timezone restricted; review")
@@ -101,24 +103,35 @@ class CollectorTests(unittest.TestCase):
         row = collector.normalize({"name": "Arbeitnow", "adapter": "arbeitnow"}, {"title": "Python Developer", "company_name": "A", "url": "https://arbeitnow.com/jobs/a", "location": "Berlin", "tags": ["visa sponsorship"], "description": "Python developer"}, "2026-11-11")
         self.assertEqual(row["visa_sponsorship"], "Unknown")
 
-    def test_relevance_and_ml_gap(self):
-        sales = collector.normalize(self.source, dict(self.item, title="Sales Executive"), "2026-11-11")
-        ml = collector.normalize(self.source, dict(self.item, title="Machine Learning Engineer"), "2026-11-11")
-        self.assertEqual(sales["relevance"], "Excluded")
-        self.assertEqual(ml["priority"], "Review")
-        self.assertIn("training", ml["relevance_reason"])
+    def test_profiles_can_target_any_role_and_match_only_configured_skills(self):
+        item = dict(self.item, title="Sales Executive", description="Salesforce and Docker")
+        unfiltered = collector.normalize(self.source, item, "2026-11-11")
+        self.assertEqual(unfiltered["relevance"], "Relevant")
+        self.assertEqual(unfiltered["matched_skills"], "")
+        source = {**self.source, "role_terms": ["Sales Executive"], "candidate_skills": ["Salesforce", "Negotiation"]}
+        selected = collector.normalize(source, item, "2026-11-11")
+        self.assertEqual(selected["priority"], "High")
+        self.assertEqual(selected["matched_skills"], "Salesforce")
+        source["exclude_terms"] = ["Sales Executive"]
+        self.assertEqual(collector.normalize(source, item, "2026-11-11")["relevance"], "Excluded")
 
-    def test_junior_graduate_and_lead_are_review_not_high(self):
-        for title in ("Junior Python Engineer", "Graduate Software Engineer", "Entry-level Backend Engineer", "Python Specialist (Lead)"):
-            row = collector.normalize(self.source, dict(self.item, title=title), "2026-11-11")
-            self.assertEqual(row["priority"], "Review", title)
-            self.assertIn("scope", row["relevance_reason"])
+    def test_source_response_respects_a_bounded_read(self):
+        with patch.object(source_http, "MAX_RESPONSE_BYTES", 8):
+            stream = io.BytesIO(b"x" * 100)
+            with self.assertRaisesRegex(ValueError, "response exceeds"):
+                source_http.read_bounded_json(stream)
+            self.assertEqual(stream.tell(), 9)
+            self.assertEqual(source_http.read_bounded_json(io.BytesIO(b"[]")), [])
 
-    def test_ai_platform_engineer_is_applied_ai_and_relevant(self):
-        row = collector.normalize(self.source, dict(self.item, title="AI Platform Engineer", description="Python FastAPI RAG MCP LLM platform"), "2026-11-11")
-        self.assertEqual(row["relevance"], "Relevant")
-        self.assertEqual(row["job_family"], "Applied AI")
-        self.assertEqual(row["priority"], "High")
+    def test_tracker_xml_rejects_dtd_and_large_members(self):
+        path = self.root / "bad.xlsx"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("xl/workbook.xml", "<!DOCTYPE x [<!ENTITY a 'bad'>]><x>&a;</x>")
+        with self.assertRaisesRegex(ValueError, "DTDForbidden"):
+            collector.workbook_rows(path)
+        with patch.object(workbook_import, "MAX_XML_BYTES", 8):
+            with self.assertRaisesRegex(ValueError, "XML member exceeds"):
+                collector.workbook_rows(path)
 
     def test_csv_formula_injection_protection(self):
         for value in ("=HYPERLINK(\"x\")", "+SUM(1,2)", "-1+2", "@SUM(A1)", "\t=1", "  =1"):
@@ -138,7 +151,7 @@ class CollectorTests(unittest.TestCase):
         configured.write_text(json.dumps(payload), encoding="utf-8-sig")
         merged = collector.load_source_config(configured)["sources"]
         self.assertEqual({item["adapter"] for item in merged},
-                         {"greenhouse", "lever", "workable", "smartrecruiters"})
+                         {"greenhouse", "lever", "workable", "smartrecruiters", "ashby"})
         self.assertEqual([item for item in merged if item["slug"] == "nearform"], [disabled])
         self.assertTrue(any(item["slug"] == "grafanalabs" for item in merged))
         payload["include_default_boards"] = False
@@ -155,7 +168,7 @@ class CollectorTests(unittest.TestCase):
         self.assertFalse(collector.is_fresh(missing, 168, now))
         self.assertNotIn("date_evidence_url", missing)
 
-        dated = collector.normalize(source, dict(item, first_published=(now - collector.timedelta(days=2)).isoformat()), now.isoformat())
+        dated = collector.normalize(source, dict(item, first_published=(now - timedelta(days=2)).isoformat()), now.isoformat())
         self.assertFalse(collector.is_fresh(dated, 24, now))
         self.assertTrue(collector.is_fresh(dated, 168, now))
         self.assertEqual(dated["date_evidence_url"], "https://boards-api.greenhouse.io/v1/boards/employer/jobs/123")
@@ -164,6 +177,8 @@ class CollectorTests(unittest.TestCase):
     def test_public_workable_and_smartrecruiters_adapters_keep_reported_dates_as_leads(self):
         now = collector.now_utc().isoformat()
         workable = {"name": "Netguru", "adapter": "workable", "slug": "netguru", "company": "Netguru"}
+        self.assertEqual(list(collector.endpoint_urls(workable)),
+                         ["https://apply.workable.com/api/v1/widget/accounts/netguru?details=true"])
         first = {"title": "Data Analyst", "shortcode": "SYNTHETIC", "state": "published",
                  "url": "https://apply.workable.com/netguru/j/SYNTHETIC/", "published_on": now}
         self.assertEqual(collector.extract_items("workable", {"jobs": [first]}), [first])
@@ -194,7 +209,7 @@ class CollectorTests(unittest.TestCase):
 
     def test_offline_exports_all_and_excluded_without_touching_live(self):
         output = self.root / "offline"
-        result = collector.collect({}, output, offline=True)
+        result = collector.collect({"candidate_targets": {"exclude_titles": ["Sales"]}}, output, offline=True)
         self.assertEqual(result["total_stored"], 3)
         self.assertEqual(result["relevant"], 2)
         self.assertEqual(result["excluded"], 1)
@@ -256,7 +271,7 @@ class CollectorTests(unittest.TestCase):
         import hashlib
         filename = hashlib.sha256(url.encode()).hexdigest() + ".json"
         (self.root / "cache" / filename).write_text(json.dumps({"fetched_at": collector.now_utc().isoformat(), "data": {"jobs": []}}))
-        with patch.object(collector, "urlopen", side_effect=AssertionError("Network must not run")):
+        with patch.object(source_http, "open_source", side_effect=AssertionError("Network must not run")):
             data, mode, timestamp, warning = fetcher.get(url)
         self.assertEqual(mode, "cached")
         self.assertEqual(data, {"jobs": []})
@@ -265,7 +280,7 @@ class CollectorTests(unittest.TestCase):
         from urllib.error import HTTPError
         error = HTTPError("https://example.test/jobs", 429, "Too Many Requests", {"Retry-After": "120"}, None)
         fetcher = collector.Fetcher(self.root / "cache")
-        with patch.object(collector, "urlopen", side_effect=error), patch.object(collector.time, "sleep") as sleep:
+        with patch.object(source_http, "open_source", side_effect=error), patch.object(source_http.time, "sleep") as sleep:
             with self.assertRaises(collector.SourceError) as raised:
                 fetcher.get("https://example.test/jobs")
         sleep.assert_not_called()

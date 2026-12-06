@@ -22,26 +22,26 @@ Pass an explicit spreadsheet ID and tab gid for every tracker.
 import argparse
 import csv
 import ctypes
+import json
+import os
+import re
+import sys
+import warnings
 from ctypes import wintypes
 from datetime import date
 from getpass import GetPassWarning, getpass
 from io import TextIOWrapper
-import json
-import os
 from pathlib import Path
-import re
-import sys
 from tempfile import NamedTemporaryFile
 from time import monotonic
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
-import warnings
-
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SPREADSHEET_ID = ""
 SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 CONFIG_DIR = Path.home() / ".jobs-tracker"
+# These constants identify environment variables and the public Google token endpoint.
 ACCESS_TOKEN_ENV = "JOBS_TRACKER_ACCESS_TOKEN"
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 REFRESH_ENV = {
@@ -108,10 +108,47 @@ def credential_manager():
     return api
 
 
+def native_keyring():
+    """Open the native vault explicitly so a plaintext fallback cannot be selected."""
+    try:
+        if sys.platform == "darwin":
+            from keyring.backends.macOS import Keyring
+        elif sys.platform.startswith("linux"):
+            from keyring.backends.SecretService import Keyring
+        else:
+            return None
+        if Keyring.priority > 0:
+            return Keyring()
+    except (ImportError, RuntimeError):
+        pass
+    return None
+
+
+def decode_refresh_config(raw):
+    try:
+        config = json.loads(raw)
+        if not isinstance(config, dict) or config.keys() != REFRESH_ENV.keys():
+            raise ValueError
+        if any(not isinstance(value, str) or not value.strip() for value in config.values()):
+            raise ValueError
+        return config
+    except ValueError as error:
+        raise TrackerError("The saved Jobs Tracker credential is incomplete. Run save-auth again.") from error
+
+
 def saved_refresh_config():
-    """Read only the Jobs Tracker entry for the current Windows user."""
+    """Read the Jobs Tracker OAuth entry from the current user's native vault."""
     if os.name != "nt":
-        return None
+        vault = native_keyring()
+        if vault is None:
+            return None
+        from keyring.errors import KeyringError
+
+        try:
+            raw = vault.get_password(VAULT_TARGET, "Jobs Tracker")
+        except KeyringError as error:
+            raise TrackerError("Could not read the Jobs Tracker entry from the native credential store.") from error
+        return decode_refresh_config(raw) if raw else None
     api = credential_manager()
     credential = ctypes.POINTER(WindowsCredential)()
     if not api.CredReadW(VAULT_TARGET, CRED_TYPE_GENERIC, 0, ctypes.byref(credential)):
@@ -122,21 +159,25 @@ def saved_refresh_config():
 
     try:
         stored = credential.contents
-        config = json.loads(ctypes.string_at(stored.CredentialBlob, stored.CredentialBlobSize))
-        if not isinstance(config, dict) or config.keys() != REFRESH_ENV.keys():
-            raise ValueError
-        if any(not isinstance(value, str) or not value.strip() for value in config.values()):
-            raise ValueError
-        return config
-    except ValueError as error:
-        raise TrackerError("The saved Jobs Tracker credential is incomplete. Run save-auth again.") from error
+        return decode_refresh_config(ctypes.string_at(stored.CredentialBlob, stored.CredentialBlobSize))
     finally:
         api.CredFree(credential)
 
 
 def save_refresh_config(config):
-    api = credential_manager()
     payload = json.dumps(config, separators=(",", ":")).encode("utf-8")
+    if os.name != "nt":
+        vault = native_keyring()
+        if vault is None:
+            raise TrackerError("Install job24x7[google] and enable macOS Keychain or Linux Secret Service.")
+        from keyring.errors import KeyringError
+
+        try:
+            vault.set_password(VAULT_TARGET, "Jobs Tracker", payload.decode("utf-8"))
+        except KeyringError as error:
+            raise TrackerError("Could not save Jobs Tracker in the native credential store.") from error
+        return
+    api = credential_manager()
     if len(payload) > MAX_CREDENTIAL_BYTES:
         raise TrackerError("The OAuth setup exceeds the Windows Credential Manager size limit.")
     buffer = (wintypes.BYTE * len(payload)).from_buffer_copy(payload)
@@ -166,6 +207,17 @@ class ApiResponse:
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class GoogleCSVRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urlsplit(newurl)
+        host = parts.hostname or ""
+        if parts.scheme != "https" or parts.username is not None:
+            return None
+        if host != "docs.google.com" and not host.endswith(".googleusercontent.com"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def send_request(opener, request, timeout):
@@ -296,7 +348,7 @@ def refresh_config_from_env():
 
 
 def authorize(credential_file=None, token_file=None):
-    """Use explicit OAuth settings, saved Windows credentials, or desktop fallback."""
+    """Use explicit OAuth settings, saved native credentials, or desktop fallback."""
     refresh_config = refresh_config_from_env()
     if refresh_config:
         return RefreshTokenSession(**refresh_config)
@@ -312,7 +364,7 @@ def authorize(credential_file=None, token_file=None):
     token_file = Path(token_file or CONFIG_DIR / "token.json").expanduser()
     if not token_file.is_file() and not credential_file.is_file():
         raise TrackerError(
-            "Authenticated access requires OAuth. Use save-auth on Windows, set the refresh environment variables, "
+            "Authenticated access requires OAuth. Use save-auth with a native credential vault, set the refresh environment variables, "
             f"use --prompt-token or {ACCESS_TOKEN_ENV}, or pass a Desktop app OAuth client JSON via --credentials."
         )
     try:
@@ -445,7 +497,7 @@ class Tracker:
         query = urlencode({"format": "csv", "gid": self.gid})
         url = f"https://docs.google.com/spreadsheets/d/{self.spreadsheet_id}/export?{query}"
         try:
-            with urlopen(url, timeout=30) as response:
+            with build_opener(GoogleCSVRedirect).open(url, timeout=30) as response:
                 if response.headers.get_content_type() == "text/html":
                     raise TrackerError("Google returned a webpage instead of CSV. Use authenticated access if export is restricted.")
                 with TextIOWrapper(response, encoding="utf-8-sig", newline="") as stream:
@@ -553,7 +605,7 @@ class Tracker:
 def make_parser():
     parser = argparse.ArgumentParser(
         description="Read and update the Google Sheets Jobs tracker.",
-        epilog="For automatic OAuth refresh, set " + ", ".join(REFRESH_ENV.values()) + ", then run save-auth on Windows. "
+        epilog="For automatic OAuth refresh, set " + ", ".join(REFRESH_ENV.values()) + ", then run save-auth. "
                "Public reads and dry runs need no credentials. For a one-off write, use --prompt-token.",
     )
     parser.add_argument("--credentials", type=Path, help="Use authenticated access with this desktop OAuth client JSON")
@@ -569,9 +621,9 @@ def make_parser():
     listing.add_argument("--json", action="store_true", help="Print complete rows as JSON")
     show = commands.add_parser("show", help="Show all fields for an Application ID")
     show.add_argument("application_id")
-    save_auth = commands.add_parser("save-auth", help="Verify and save OAuth in Windows Credential Manager")
+    save_auth = commands.add_parser("save-auth", help="Verify and save OAuth in the native credential store")
     save_auth.add_argument("--prompt", action="store_true", help="Enter OAuth values once using hidden prompts")
-    commands.add_parser("auth-status", help="Verify the saved Windows OAuth entry against the sheet without editing it")
+    commands.add_parser("auth-status", help="Verify the saved OAuth entry against the sheet without editing it")
 
     for command, help_text in [("add", "Append an application with a unique ID"),
                                ("update", "Change specific fields for an existing ID")]:
@@ -589,8 +641,6 @@ def main(argv=None):
     args = make_parser().parse_args(argv)
     try:
         if args.command in {"save-auth", "auth-status"}:
-            if os.name != "nt":
-                raise TrackerError("This command requires Windows Credential Manager.")
             if args.command == "auth-status":
                 config = saved_refresh_config()
                 if config is None:
@@ -602,11 +652,11 @@ def main(argv=None):
             else:
                 config = refresh_config_from_env()
                 if config is None:
-                    raise TrackerError("Run save-auth in the PowerShell window with your OAuth refresh variables set. If it was closed, use save-auth --prompt.")
+                    raise TrackerError("Run save-auth in the terminal with your OAuth refresh variables set. If it was closed, use save-auth --prompt.")
             Tracker(RefreshTokenSession(**config), args.spreadsheet_id, args.gid)
             if args.command == "save-auth":
                 save_refresh_config(config)
-                print("Saved verified OAuth setup in Windows Credential Manager.")
+                print("Saved verified OAuth setup in the native credential store.")
             else:
                 print("Saved OAuth setup verified against the Google Sheet. No sheet changes made.")
             return 0

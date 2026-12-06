@@ -6,10 +6,11 @@ import sqlite3
 import sys
 import time
 from datetime import timedelta
-from tempfile import TemporaryDirectory
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from .collect_jobs import now_utc
+from .approval import approve, keygen
+from .collect_jobs import normalize, now_utc
 from .google_tracker import TrackerError
 from .profile import WorkflowError, read_json
 from .workflow import Workflow
@@ -25,6 +26,8 @@ def make_parser():
     targets.add_argument("--google-sheet", help="Explicit Google spreadsheet ID")
     init.add_argument("--tab", default="Applications")
     init.add_argument("--gid", type=int, default=0)
+    init.add_argument("--google-auth", choices=("service-account", "oauth"),
+                      help="Google tracker authentication. New trackers default to service-account.")
     commands.add_parser("profile-status", help="Show which CV and search setup details are missing")
     commands.add_parser("save-profile", help="Save only confirmed candidate details").add_argument("input", type=Path)
     commands.add_parser("demo", help="Run an entirely synthetic search offline")
@@ -44,7 +47,11 @@ def make_parser():
     listing.add_argument("--limit", type=int, default=25)
     listing.add_argument("--hours", type=int, help="Use a different posting window for this listing")
     commands.add_parser("show").add_argument("job_id")
-    for name in ("verify", "prepare", "begin", "receipt", "response", "release"):
+    commands.add_parser("reviewer-keygen", help="Create an encrypted application signing key").add_argument("path", type=Path)
+    approval = commands.add_parser("approve", help="Review and sign one application request")
+    approval.add_argument("request", type=Path)
+    approval.add_argument("--key", type=Path, required=True)
+    for name in ("verify", "verify-greenhouse", "prepare", "request-approval", "begin", "receipt", "response", "release"):
         command = commands.add_parser(name)
         command.add_argument("input", type=Path, help="Private UTF-8 JSON input object")
     commands.add_parser("sync", help="Retry pending tracker updates")
@@ -66,8 +73,12 @@ def demo():
         for slug, title, age in (("atlas", "Junior Data Analyst", 6), ("birch", "Graduate Data Analyst", 10),
                                  ("cedar", "Junior Data Analyst", None)):
             date = (now - timedelta(hours=age)).isoformat() if age is not None else None
-            work.verify(f"https://{slug}.example/jobs/1", f"{slug.title()} Example", title, True,
-                        "Synthetic demo record.", posted_at=date)
+            job = normalize(
+                {"adapter": "greenhouse", "name": "Synthetic example", "slug": slug, "company": f"{slug.title()} Example"},
+                {"id": 1, "title": title, "absolute_url": f"https://{slug}.example/jobs/1", "first_published": date},
+                now.isoformat(),
+            )
+            work.save_job_review(job)
         return {
             "mode": "offline synthetic demo",
             "posting_window_hours": 24,
@@ -81,6 +92,8 @@ def main(argv=None):
     work = Workflow(args.home)
     try:
         if args.command == "init":
+            if args.google_auth and not args.google_sheet:
+                raise WorkflowError("--google-auth requires --google-sheet.")
             target = None
             if args.excel:
                 target = {"kind": "excel", "path": str(args.excel.resolve()), "tab": args.tab}
@@ -88,6 +101,14 @@ def main(argv=None):
                 if args.gid < 0 or not args.google_sheet.replace("-", "").replace("_", "").isalnum():
                     raise WorkflowError("Use a spreadsheet ID and nonnegative numeric gid.")
                 target = {"kind": "google", "spreadsheet_id": args.google_sheet, "gid": args.gid}
+                if args.google_auth is not None:
+                    target["auth"] = args.google_auth
+                elif not work.config_file.exists():
+                    target["auth"] = "service-account"
+                else:
+                    active = work.settings()["tracker"]
+                    if "auth" in active:
+                        target["auth"] = active["auth"]
             result = work.init(target)
         elif args.command == "profile-status":
             result = work.profile_status()
@@ -117,20 +138,24 @@ def main(argv=None):
                 for operation, run in (("sync", work.sync), ("collect", lambda: work.fetch(not args.no_mail))):
                     try:
                         print_json({operation: run()})
-                    except (OSError, ValueError, sqlite3.Error, TrackerError) as error:
+                    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, TrackerError) as error:
                         print_json({operation: f"Cycle failed ({type(error).__name__}); run {operation} for details."}, sys.stderr)
                 time.sleep(args.interval)
         elif args.command == "list":
             result = work.list_jobs(args.scope, args.limit, args.hours)
         elif args.command == "show":
             result = work.get(args.job_id)
+        elif args.command == "reviewer-keygen":
+            result = keygen(args.path)
+        elif args.command == "approve":
+            result = approve(args.request, args.key)
         elif args.command == "sync":
             result = work.sync()
         else:
             payload = read_json(args.input)
             if not isinstance(payload, dict):
                 raise WorkflowError("The command input must be a JSON object.")
-            result = getattr(work, args.command)(**payload)
+            result = getattr(work, args.command.replace("-", "_"))(**payload)
         print_json(result)
         return 2 if isinstance(result, dict) and result.get("pending") else 0
     except KeyboardInterrupt:

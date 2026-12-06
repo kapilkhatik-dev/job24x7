@@ -7,7 +7,6 @@ from mcp.types import ToolAnnotations
 
 from .workflow import Workflow
 
-
 JobLevel = Literal["internship", "entry", "junior", "mid", "senior", "lead"]
 
 
@@ -53,14 +52,20 @@ def fetch_jobs(include_mail: bool = True) -> dict:
     return work.fetch(include_mail)
 
 
-@server.tool(annotations=ToolAnnotations(openWorldHint=False, destructiveHint=False))
+@server.tool(annotations=ToolAnnotations(openWorldHint=False, destructiveHint=True))
 def verify_job(
     url: str, company: str, title: str, is_open: bool, evidence: str,
     job_id: str | None = None, posted_at: str | None = None, location: str | None = None,
     level: JobLevel | None = None, minimum_relevant_years: float | None = None,
 ) -> dict:
-    """Save official vacancy evidence. Provide the date, level, and minimum years only when clear."""
+    """Record an observation. A supplied date never establishes independently verified freshness."""
     return work.verify(url, company, title, is_open, evidence, job_id, posted_at, location, level, minimum_relevant_years)
+
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True))
+def verify_greenhouse_job(board: str, posting_id: str) -> dict[str, Any]:
+    """Fetch this posting directly from the public Greenhouse API and record its original date."""
+    return work.verify_greenhouse(board, posting_id)
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
@@ -75,11 +80,16 @@ def dry_run_application(job_id: str, fields: list[dict[str, Any]], country: str 
     return work.dry_run(job_id, fields, country)
 
 
-@server.tool(annotations=ToolAnnotations(destructiveHint=False))
-def reserve_application(job_id: str, form_url: str, authorization: Literal["reviewed", "preauthorized"], cv_version: str | None = None) -> dict:
-    """Reserve a checked application before its one real send. Only call after verifying authorization."""
-    return work.begin(job_id, form_url, authorization, cv_version)
+@server.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
+def request_application_approval(job_id: str, form_url: str, cv_version: str | None = None) -> dict[str, Any]:
+    """Create the application request to review and sign in a separate reviewer environment."""
+    return work.request_approval(job_id, form_url, cv_version)
 
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=True))
+def reserve_application(approval_id: str, approval_code: str) -> dict[str, Any]:
+    """Consume a reviewer-signed application request and reserve the attempt once."""
+    return work.begin(approval_id, approval_code)
 
 @server.tool(annotations=ToolAnnotations(destructiveHint=False))
 def record_submission(

@@ -1,14 +1,23 @@
 """Keep the standard application tracker in an Excel workbook or a Google Sheet."""
 
+import json
 import os
+import shutil
 import tempfile
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 from .collect_jobs import canonical_url
-from .google_tracker import COLUMNS, REFRESH_ENV, Tracker, TrackerError, saved_refresh_config
+from .google_tracker import (
+    COLUMNS,
+    OAUTH_TOKEN_URL,
+    REFRESH_ENV,
+    SCOPE,
+    Tracker,
+    TrackerError,
+    saved_refresh_config,
+)
 from .profile import WorkflowError
-
 
 HEADER = list(COLUMNS.values())
 FIELDS = list(COLUMNS)
@@ -91,6 +100,20 @@ class ExcelTracker:
         finally:
             Path(name).unlink(missing_ok=True)
 
+    def backup_before_write(self):
+        backup = self.path.with_name(self.path.stem + ".before-job24x7.xlsx")
+        with self.path.open("rb") as original:
+            try:
+                saved = backup.open("xb")
+            except FileExistsError:
+                return
+            try:
+                with saved:
+                    shutil.copyfileobj(original, saved)
+            except BaseException:
+                backup.unlink(missing_ok=True)
+                raise
+
     def ensure(self, create=False):
         existed = self.path.exists()
         book, _ = self.workbook(create)
@@ -132,17 +155,48 @@ class ExcelTracker:
                 elif isinstance(value, str):
                     cell.data_type = "s"
             sheet.auto_filter.ref = f"A1:Q{sheet.max_row}"
+            self.backup_before_write()
             self.save(book)
         finally:
             book.close()
 
 
+def service_account_session():
+    filename = os.environ.get("JOB24X7_GOOGLE_SERVICE_ACCOUNT_FILE")
+    if not filename:
+        raise WorkflowError("Set JOB24X7_GOOGLE_SERVICE_ACCOUNT_FILE to the private tracker service-account key file.")
+    try:
+        from google.auth.exceptions import GoogleAuthError
+        from google.auth.transport.requests import AuthorizedSession
+        from google.oauth2.service_account import Credentials
+    except ImportError as error:
+        raise WorkflowError("Install job24x7[google] to use a Google service account.") from error
+    try:
+        with Path(filename).expanduser().open("rb") as stream:
+            raw = stream.read(64 * 1024 + 1)
+        if len(raw) > 64 * 1024:
+            raise ValueError
+        info = json.loads(raw)
+        if (not isinstance(info, dict) or info.get("type") != "service_account"
+                or info.get("token_uri") != OAUTH_TOKEN_URL):
+            raise ValueError
+        credentials = Credentials.from_service_account_info(info, scopes=[SCOPE])
+    except (OSError, GoogleAuthError, ValueError) as error:
+        raise TrackerError("Could not load the dedicated Google tracker service-account key.") from error
+    return AuthorizedSession(credentials)
+
+
 class GoogleTracker:
-    def __init__(self, spreadsheet_id, gid):
+    def __init__(self, spreadsheet_id, gid, auth="oauth"):
+        if auth == "service-account":
+            self.tracker = Tracker(service_account_session(), spreadsheet_id, gid)
+            return
+        if auth != "oauth":
+            raise WorkflowError("Unsupported Google tracker authentication mode.")
         # A worker uses an existing noninteractive setup only.
         env_refresh = any(os.environ.get(name) for name in REFRESH_ENV.values())
         if not env_refresh and not os.environ.get("JOBS_TRACKER_ACCESS_TOKEN") and not saved_refresh_config():
-            raise WorkflowError("Configure a saved Windows OAuth session or refresh environment variables for Google Sheets.")
+            raise WorkflowError("Configure a saved native OAuth session or refresh environment variables for Google Sheets.")
         self.tracker = Tracker.connect(spreadsheet_id=spreadsheet_id, gid=gid)
 
     def existing(self, application):
@@ -170,5 +224,5 @@ def destination(home, settings):
         path = Path(settings["path"]).expanduser()
         return ExcelTracker(path if path.is_absolute() else home / path, settings.get("tab", "Applications"))
     if settings["kind"] == "google":
-        return GoogleTracker(settings["spreadsheet_id"], settings.get("gid", 0))
+        return GoogleTracker(settings["spreadsheet_id"], settings.get("gid", 0), settings.get("auth", "oauth"))
     raise WorkflowError("Tracker kind must be excel or google.")

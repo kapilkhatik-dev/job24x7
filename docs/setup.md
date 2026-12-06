@@ -5,8 +5,8 @@
 Run an isolated copy with uvx or install the CLI to your user account with pipx.
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1" job24x7 demo
-pipx install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1"
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.5.0" job24x7 demo
+pipx install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.5.0"
 job24x7 search --title "Data Analyst" --hours 168 --limit 15 --include-review
 ```
 
@@ -22,7 +22,7 @@ claude plugin marketplace update job24x7-community
 claude plugin update job24x7@job24x7-community
 ```
 
-For a legacy local runtime, use its Python to install the matching tag with `-m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1"`. Alternatively, configure a standalone stdio MCP server pointing at the installed `job24x7-mcp` executable.
+For a legacy local runtime, use its Python to install the matching tag with `-m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.5.0"`. Alternatively, configure a standalone stdio MCP server pointing at the installed `job24x7-mcp` executable.
 
 ## Private profile and tracker
 
@@ -34,9 +34,15 @@ job24x7 init --excel path/to/existing.xlsx --tab Applications
 job24x7 init --google-sheet SPREADSHEET_ID --gid 0
 ```
 
-An existing tracker tab needs the same columns as the [sample workbook](../demo/Applications.xlsx). Google Sheets needs edit permission and OAuth. The spreadsheet ID is the part between `/d/` and `/edit` in its URL. The numeric `gid` identifies the tab. A profile stays bound to its tracker. Use a separate `JOB24X7_HOME` to choose another tracker.
+An existing tracker tab needs the same columns as the [sample workbook](../demo/Applications.xlsx). Before the first change to an Excel workbook, Job24x7 saves a sibling copy named `WORKBOOK.before-job24x7.xlsx`. Keep that copy if your workbook contains features that openpyxl may drop when saving.
 
-The Google writer accepts saved Windows OAuth credentials or the refresh environment settings `JOBS_TRACKER_OAUTH_CLIENT_ID`, `JOBS_TRACKER_OAUTH_CLIENT_SECRET`, and `JOBS_TRACKER_REFRESH_TOKEN`. Use a private secret store or service environment to inject values. See [credential handling](safety.md#credentials-and-data).
+The spreadsheet ID is the part between `/d/` and `/edit` in the sheet URL. The numeric `gid` identifies the tab. A profile stays bound to its tracker. Use a separate `JOB24X7_HOME` to choose another tracker.
+
+### Google Sheets
+
+New Google trackers use a dedicated service account. Install the `google` extra alongside any other extras you use. In a Google Cloud project with the Sheets API enabled, [create a service account](https://developers.google.com/workspace/guides/create-credentials) and share only the tracker spreadsheet with its email address as an Editor. Keep domain-wide delegation disabled. Store its private key file outside the repository and tell the launcher its path through `JOB24X7_GOOGLE_SERVICE_ACCOUNT_FILE`. The tracker configuration contains the spreadsheet ID, tab ID, and authentication mode.
+
+Existing OAuth trackers keep working with their current settings. To select personal OAuth for a new tracker, use `--google-auth oauth`. The legacy writer accepts saved native credentials or the refresh environment settings `JOBS_TRACKER_OAUTH_CLIENT_ID`, `JOBS_TRACKER_OAUTH_CLIENT_SECRET`, and `JOBS_TRACKER_REFRESH_TOKEN`. Windows uses Credential Manager. The optional `google` extra lets the legacy OAuth command use macOS Keychain and Linux Secret Service when available. Headless runners need a private secret store or supervised service environment. See [credential handling](safety.md#credentials-and-data).
 
 ## Continuous collection
 
@@ -44,7 +50,7 @@ The Google writer accepts saved Windows OAuth credentials or the refresh environ
 job24x7 watch --interval 1800
 ```
 
-Run one supervised worker per profile. It collects and retries tracker writes. A separate browser-enabled agent is needed for authorized application work. [Scheduled application workflow](../skills/job24x7/references/scheduled-run.md)
+Run one supervised worker per profile. It collects and retries tracker writes. A separate browser-enabled agent and an independent per-application reviewer are needed for authorized application work. [Scheduled application workflow](../skills/job24x7/references/scheduled-run.md)
 
 ```sh
 docker build -t job24x7 .

@@ -55,4 +55,4 @@ Typed examples for the private profile
 }
 ```
 
-Use exact selectable options and job-specific overrides where needed. The default submission mode is `review_each`. Standing authorization requires the candidate's express choice of `preauthorized` and exact form hostnames in `submission.allowed_hosts`. Leave passwords, CAPTCHA, and sign-in codes out of the profile.
+Use exact selectable options and job-specific overrides where needed. Each application requires a one-time reviewer signature after the candidate checks the form and selected files. Leave passwords, CAPTCHA, and sign-in codes out of the profile.

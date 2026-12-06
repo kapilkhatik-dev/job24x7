@@ -122,5 +122,28 @@
     "company": "Western Digital",
     "platform": "smartrecruiters",
     "max_pages": 2
+  },
+  {
+    "name": "SmartRecruiters / Accor",
+    "adapter": "smartrecruiters",
+    "slug": "AccorHotel",
+    "company": "Accor",
+    "platform": "smartrecruiters",
+    "max_pages": 2
+  },
+  {
+    "name": "SmartRecruiters / Domino's",
+    "adapter": "smartrecruiters",
+    "slug": "Dominos",
+    "company": "Domino's",
+    "platform": "smartrecruiters",
+    "max_pages": 2
+  },
+  {
+    "name": "Ashby / Notion",
+    "adapter": "ashby",
+    "slug": "notion",
+    "company": "Notion",
+    "platform": "ashby"
   }
 ]

@@ -1,5 +1,6 @@
 """Coordinate discovery, form preparation, and receipt-backed tracker updates."""
 
+import hashlib
 import json
 import os
 import re
@@ -12,15 +13,46 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from .collect_jobs import canonical_url, collect, is_fresh, iso_instant, load_source_config, now_utc, stable_id
-from .google_tracker import TrackerError
-from .matching import discovery_targets, match_listing, review_match, shortlist_match, title_words
-from .profile import (
-    CAREER_LEVELS, JOB_LEVELS, PROFILE_FIELDS, WorkflowError, document_path, experience_years,
-    https_url, merge_candidate_profile, posting_hours, prepare_answers, read_json,
+from .approval import check_signature
+from .collect_jobs import (
+    canonical_url,
+    collect,
+    is_fresh,
+    iso_instant,
+    load_source_config,
+    normalize,
+    now_utc,
+    stable_id,
+    valid_slug,
 )
+from .google_tracker import TrackerError
+from .matching import (
+    discovery_targets,
+    match_listing,
+    review_match,
+    shortlist_match,
+    title_words,
+)
+from .profile import (
+    CAREER_LEVELS,
+    JOB_LEVELS,
+    PROFILE_FIELDS,
+    WorkflowError,
+    document_path,
+    experience_years,
+    https_url,
+    merge_candidate_profile,
+    posting_hours,
+    prepare_answers,
+    read_json,
+)
+from .publication import (
+    clear_original_evidence,
+    greenhouse_evidence_url,
+    has_original_evidence,
+)
+from .source_http import SourceError, greenhouse_posting
 from .tracker import PENDING, destination
-
 
 STATUS = {
     "awaiting response": 0, "acknowledged": 1, "interview": 2, "offer": 3,
@@ -46,9 +78,25 @@ def short_text(value, label, limit=300):
     return " ".join(value.split())
 
 
+def merge_observation(discovered, observed):
+    # Old reviews could claim an original timestamp without provider provenance.
+    if has_original_evidence(observed):
+        return observed
+    if discovered and has_original_evidence(discovered) and (
+        canonical_url(discovered["application_url"]) == canonical_url(observed["application_url"])
+    ):
+        # Keep the API identity and timestamp. A reviewer can still flag a closure.
+        overrides = ("open", "verified_at", "verification_evidence", "reported_posted_at",
+                     "verified_level", "minimum_relevant_years")
+        return {**discovered, **{key: observed[key] for key in overrides if key in observed}}
+    clear_original_evidence(observed)
+    return observed
+
+
 class Workflow:
     def __init__(self, home=None):
         self.home = Path(home).resolve() if home is not None else private_home()
+        self.reviewer_public_key = os.environ.get("JOB24X7_REVIEWER_PUBLIC_KEY")
         self.config_file = self.home / "settings.json"
         self.profile_file = self.home / "profile.json"
         self.sources_file = self.home / "sources.json"
@@ -152,6 +200,9 @@ class Workflow:
                 CREATE TABLE IF NOT EXISTS attempts (
                     job_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, data TEXT NOT NULL, receipt TEXT
                 );
+                CREATE TABLE IF NOT EXISTS approvals (
+                    approval_id TEXT PRIMARY KEY, request TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS outbox (
                     event_id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0
                 );
@@ -171,6 +222,7 @@ class Workflow:
         if targets is None:
             targets = discovery_targets(profile)
         config["candidate_targets"] = targets
+        config["candidate_skills"] = profile.get("employment", {}).get("skills") or []
         if targets.get("titles") or targets.get("related_titles"):
             for source in config["sources"]:
                 if source["adapter"] != "himalayas" or not source.get("candidate_queries", True):
@@ -200,14 +252,16 @@ class Workflow:
     def get(self, job_id):
         with self.private_db() as connection:
             match = connection.execute("SELECT data FROM reviews WHERE job_id=?", (job_id,)).fetchone()
-        if match:
-            return json.loads(match[0])
+        observed = json.loads(match[0]) if match else None
         database = self.discovery_db()
         if database is not None:
             with database as connection:
                 match = connection.execute("SELECT payload FROM opportunities WHERE job_id=?", (job_id,)).fetchone()
                 if match:
-                    return json.loads(match[0])
+                    discovered = json.loads(match[0])
+                    return merge_observation(discovered, observed) if observed else discovered
+        if observed:
+            return merge_observation(None, observed)
         raise WorkflowError("Unknown job ID. Fetch jobs first or verify a specific employer link.")
 
     def list_jobs(self, scope="fresh", limit=25, hours=None, *, targets=None, ranked=False):
@@ -220,14 +274,15 @@ class Workflow:
         database = self.discovery_db()
         if database is not None:
             with database as connection:
-                rows = dict(connection.execute("SELECT job_id,payload FROM opportunities"))
+                rows = {key: json.loads(data) for key, data in connection.execute("SELECT job_id,payload FROM opportunities")}
         with self.private_db() as connection:
-            rows.update(connection.execute("SELECT job_id,data FROM reviews"))
+            for job_id, data in connection.execute("SELECT job_id,data FROM reviews"):
+                rows[job_id] = merge_observation(rows.get(job_id), json.loads(data))
             application_states = dict(connection.execute("SELECT job_id,receipt FROM attempts"))
         selected = []
         now = now_utc()
         for identity, row in rows.items():
-            job = match_listing(json.loads(row), targets)
+            job = match_listing(row, targets)
             freshness = is_fresh(job, hours, now)
             if scope != "all" and (identity in application_states or job.get("open") is False):
                 continue
@@ -240,7 +295,7 @@ class Workflow:
             item = {key: job.get(key) for key in (
                 "job_id", "title", "company", "application_url", "location", "posted_at", "posted_basis",
                 "source", "platform", "open", "last_observed_at", "relevance", "experience_level", "date_evidence_url",
-                "title_match", "experience_fit", "experience_reason", "minimum_relevant_years",
+                "title_match", "experience_fit", "experience_reason", "minimum_relevant_years", "date_evidence_source",
             )}
             item["fresh"] = freshness
             item["posting_window_hours"] = hours
@@ -295,11 +350,21 @@ class Workflow:
                 job = self.get(job_id)
             except WorkflowError:
                 job = {"job_id": job_id, "source": "Employer", "platform": "employer"}
+        # A caller can report a date for review. Public API evidence is independent.
+        trusted = has_original_evidence(job) and all(
+            job.get(key) == value for key, value in (
+                ("application_url", url), ("company", company), ("title", title),
+            )
+        )
+        if not trusted:
+            clear_original_evidence(job)
         if posted_at is not None:
             posted = timestamp(posted_at)
             if posted > now_utc():
                 raise WorkflowError("The date the employer first published the vacancy cannot be in the future.")
-            job.update(posted_at=posted.isoformat(), posted_basis="employer_first_published", date_evidence_url=url)
+            job["reported_posted_at"] = posted.isoformat()
+            if not trusted:
+                job.update(posted_at=posted.isoformat(), posted_basis="caller_reported")
         if level is not None:
             if not isinstance(level, str) or level not in JOB_LEVELS:
                 raise WorkflowError("Use an employer-supported Job24x7 level or omit it.")
@@ -313,8 +378,32 @@ class Workflow:
         job = match_listing(job, discovery_targets(self.profile()))
         if location:
             job["location"] = short_text(location, "the employer's location")
+        return self.save_job_review(job)
+
+    def verify_greenhouse(self, board, posting_id):
+        try:
+            board = valid_slug(board)
+            if not re.fullmatch(r"[0-9]{1,20}", posting_id) or len(board) > 100:
+                raise SourceError("Invalid Greenhouse board or posting ID.")
+            now = now_utc().isoformat()
+            item = greenhouse_posting(greenhouse_evidence_url(board, posting_id))
+            if not isinstance(item, dict) or str(item.get("id")) != posting_id or not https_url(item.get("absolute_url")):
+                raise SourceError("Greenhouse did not return the requested posting and its HTTPS vacancy URL.")
+            company = next((
+                row.get("company") for row in load_source_config(self.sources_file)["sources"]
+                if row["adapter"] == "greenhouse" and row.get("slug") == board
+            ), None)
+            job = normalize({"adapter": "greenhouse", "name": "Greenhouse", "slug": board,
+                             "company": company or board}, item, now)
+        except SourceError as error:
+            raise WorkflowError(str(error)) from error
+        job.update(open=True, verified_at=now, verification_evidence="Greenhouse public posting API.")
+        return self.save_job_review(job)
+
+    def save_job_review(self, job):
         with self.private_db(write=True) as connection:
-            connection.execute("INSERT OR REPLACE INTO reviews VALUES (?,?)", (job_id, json.dumps(job, ensure_ascii=False)))
+            connection.execute("INSERT OR REPLACE INTO reviews VALUES (?,?)",
+                               (job["job_id"], json.dumps(job, ensure_ascii=False)))
         return job
 
     def prepare(self, job_id, fields, country=None):
@@ -346,59 +435,103 @@ class Workflow:
             ).fetchall()
             pending = {key for (key,) in connection.execute("SELECT event_id FROM outbox WHERE sent=0")}
         report = []
-        for job_id, attempt_id, data, receipt in rows:
+        for identity, attempt_id, data, receipt in rows:
             context = json.loads(data)
             row = context["row"]
             confirmed = json.loads(receipt) if receipt else {}
             report.append({
-                "job_id": job_id, "attempt_id": attempt_id, "company": row["company"], "title": row["job_title"],
+                "job_id": identity, "attempt_id": attempt_id, "company": row["company"], "title": row["job_title"],
                 "form_host": urlsplit(context["form_url"]).hostname, "cv_version": row["cv_version"],
-                "reserved_at": context["reserved_at"], "submission": "confirmed" if receipt else "reserved",
+                "reserved_at": context["reserved_at"], "approval_id": context.get("approval_id"), "submission": "confirmed" if receipt else "reserved",
                 "applied_on": confirmed.get("date_applied"), "proof": confirmed.get("submission_proof"),
                 "tracker_pending": any(key == f"submit-{attempt_id}" or key.startswith(f"response-{attempt_id}-")
                                        for key in pending),
             })
         return report
 
-    def begin(self, job_id, form_url, authorization, cv_version=None):
+    def approval_details(self, job_id, form_url, cv_version, now):
         job = self.get(job_id)
-        profile = self.profile()
         if not https_url(form_url):
             raise WorkflowError("Use the employer's official HTTPS application form.")
-        now = now_utc()
-        if job.get("open") is not True or now - timestamp(job.get("verified_at")) > timedelta(minutes=30):
+        checked = job.get("verified_at")
+        if job.get("open") is not True or not checked or now - timestamp(checked) > timedelta(minutes=30):
             raise WorkflowError("Recheck the official vacancy within 30 minutes of submitting.")
-        authorized = authorization == "reviewed"
-        if authorization == "preauthorized":
-            submission = profile.get("submission", {})
-            targets = discovery_targets(profile)
-            match = match_listing(job, targets)
-            authorized = (submission.get("mode") == "preauthorized"
-                          and urlsplit(form_url).hostname in submission.get("allowed_hosts", [])
-                          and shortlist_match(match)
-                          and match["title_match"] != "suggested"
-                          and is_fresh(job, posting_hours(targets.get("freshness_hours")), now))
-        if not authorized:
-            raise WorkflowError("Use explicit approval or a matching preauthorized policy for this job.")
-        data = {
-            "application_id": job_id, "company": job["company"], "job_title": job["title"],
-            "job_url": job["application_url"], "job_location": job.get("location") or "",
-            "work_mode": job.get("work_mode") or "", "job_source": job.get("source", ""),
+        resume = document_path(self.profile().get("documents", {}).get("resume"), self.home)
+        cv_hash = None
+        if resume:
+            with resume.open("rb") as stream:
+                cv_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+        return {
+            "job_id": job_id, "company": job["company"], "job_title": job["title"],
+            "job_url": job["application_url"], "form_url": form_url,
             "cv_version": short_text(cv_version, "the CV file name or version") if cv_version else "",
+            "configured_resume_name": resume.name if resume else None, "configured_resume_sha256": cv_hash,
         }
-        attempt = uuid.uuid4().hex
+
+    def request_approval(self, job_id, form_url, cv_version=None):
+        now = now_utc()
+        request = {
+            "purpose": "job24x7.application.v1", "approval_id": uuid.uuid4().hex,
+            "expires_at": (now + timedelta(minutes=15)).isoformat(),
+            "application": self.approval_details(job_id, form_url, cv_version, now),
+        }
         with self.private_db(write=True) as connection:
             if connection.execute("SELECT 1 FROM attempts WHERE job_id=?", (job_id,)).fetchone():
                 raise WorkflowError("A submission or reserved attempt already exists for this job.")
-            aliases = {canonical_url(job["application_url"]), canonical_url(form_url)}
-            for (payload,) in connection.execute("SELECT data FROM attempts"):
-                prior = json.loads(payload)
+            connection.execute(
+                "DELETE FROM approvals WHERE consumed=0 AND json_extract(request, '$.expires_at') < ?",
+                (now.isoformat(),),
+            )
+            connection.execute("INSERT INTO approvals(approval_id,request) VALUES (?,?)",
+                               (request["approval_id"], json.dumps(request)))
+        return request
+
+    def begin(self, approval_id, approval_code):
+        with self.private_db() as connection:
+            entry = connection.execute("SELECT request,consumed FROM approvals WHERE approval_id=?",
+                                       (approval_id,)).fetchone()
+        if not entry or entry[1]:
+            raise WorkflowError("Use an unused approval request for this application.")
+        request = json.loads(entry[0])
+        check_signature(self.reviewer_public_key, request, approval_code)
+        approved = request["application"]
+        job_id, form_url = approved["job_id"], approved["form_url"]
+        now = now_utc()
+        expires = timestamp(request["expires_at"])
+        if now >= expires:
+            raise WorkflowError("The approval request expired. Request a new approval.")
+        job = self.get(job_id)
+        data = {
+            "application_id": job_id, "company": approved["company"], "job_title": approved["job_title"],
+            "job_url": approved["job_url"], "job_location": job.get("location") or "",
+            "work_mode": job.get("work_mode") or "", "job_source": job.get("source", ""),
+            "cv_version": approved["cv_version"],
+        }
+        existing = self.find_existing(data)
+        if existing and str(existing.get("status") or "").strip().casefold() not in PENDING:
+            raise WorkflowError("This job already has a submission or later status in the tracker.")
+        now = now_utc()
+        if self.approval_details(job_id, form_url, approved["cv_version"], now) != approved:
+            raise WorkflowError("The application or configured CV changed. Request a new approval.")
+        attempt = uuid.uuid4().hex
+        with self.private_db(write=True) as connection:
+            now = now_utc()
+            if now >= expires:
+                raise WorkflowError("The approval request expired. Request a new approval.")
+            if connection.execute("SELECT 1 FROM attempts WHERE job_id=?", (job_id,)).fetchone():
+                raise WorkflowError("A submission or reserved attempt already exists for this job.")
+            aliases = {canonical_url(approved["job_url"]), canonical_url(form_url)}
+            for (prior_data,) in connection.execute("SELECT data FROM attempts"):
+                prior = json.loads(prior_data)
                 if aliases & {canonical_url(prior["row"]["job_url"]), canonical_url(prior["form_url"])}:
                     raise WorkflowError("Another source already has an attempt for this application URL.")
-            existing = self.find_existing(data)
-            if existing and str(existing.get("status") or "").strip().casefold() not in PENDING:
-                raise WorkflowError("This job already has a submission or later status in the tracker.")
-            context = {"row": data, "form_url": form_url, "reserved_at": now.isoformat()}
+            used = connection.execute(
+                "UPDATE approvals SET consumed=1 WHERE approval_id=? AND request=? AND consumed=0",
+                (approval_id, entry[0]),
+            )
+            if used.rowcount != 1:
+                raise WorkflowError("Use an unused approval request for this application.")
+            context = {"row": data, "form_url": form_url, "reserved_at": now.isoformat(), "approval_id": approval_id}
             connection.execute("INSERT INTO attempts VALUES (?,?,?,NULL)", (job_id, attempt, json.dumps(context)))
         return {"job_id": job_id, "attempt_id": attempt, "form_url": form_url}
 
@@ -478,22 +611,39 @@ class Workflow:
         ))
 
     def sync(self):
+        self.settings()
         result = {"synced": 0, "pending": 0}
-        with self.private_db(write=True) as connection:
-            for event_id, payload in connection.execute("SELECT event_id,payload FROM outbox WHERE sent=0 ORDER BY rowid").fetchall():
-                event = json.loads(payload)
-                try:
-                    if event["tracker"] != self.target_settings():
-                        raise WorkflowError("Tracker settings changed while a write was pending.")
-                    target = destination(self.home, event["tracker"])
-                    update = event["response"]
-                    if update:
-                        update.pop("observed_at")
-                    target.sync(event["application"], update)
-                except (OSError, TrackerError, WorkflowError, ImportError) as error:
-                    result["error"] = f"Tracker write pending ({type(error).__name__}). Check tracker access and retry sync."
-                    break
-                connection.execute("UPDATE outbox SET sent=1 WHERE event_id=?", (event_id,))
-                result["synced"] += 1
+        # Serialize destination writers without locking the application database during I/O.
+        with closing(sqlite3.connect(self.home / "tracker-sync-lock.sqlite3", timeout=0)) as lock:
+            try:
+                lock.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                    raise
+                result["busy"] = True
+            else:
+                with lock:
+                    self.drain_outbox(result)
+        with self.private_db() as connection:
             result["pending"] = connection.execute("SELECT count(*) FROM outbox WHERE sent=0").fetchone()[0]
         return result
+
+    def drain_outbox(self, result):
+        with self.private_db() as connection:
+            events = connection.execute("SELECT event_id,payload FROM outbox WHERE sent=0 ORDER BY rowid").fetchall()
+        for event_id, payload in events:
+            event = json.loads(payload)
+            try:
+                if event["tracker"] != self.target_settings():
+                    raise WorkflowError("Tracker settings changed while a write was pending.")
+                target = destination(self.home, event["tracker"])
+                update = event["response"]
+                if update:
+                    update.pop("observed_at")
+                target.sync(event["application"], update)
+            except (OSError, TrackerError, WorkflowError, ImportError) as error:
+                result["error"] = f"Tracker write pending ({type(error).__name__}). Check tracker access and retry sync."
+                break
+            with self.private_db(write=True) as connection:
+                connection.execute("UPDATE outbox SET sent=1 WHERE event_id=?", (event_id,))
+            result["synced"] += 1

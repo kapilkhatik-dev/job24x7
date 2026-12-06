@@ -5,28 +5,9 @@
   "include_default_boards": true,
   "sources": [
     {
-      "name": "Ashby / Sarvam",
-      "adapter": "ashby",
-      "slug": "sarvam",
-      "company": "Sarvam",
-      "platform": "ashby"
-    },
-    {
-      "name": "Ashby / Supabase",
-      "adapter": "ashby",
-      "slug": "supabase",
-      "company": "Supabase",
-      "platform": "ashby"
-    },
-    {
       "name": "Himalayas",
       "adapter": "himalayas",
       "platform": "himalayas",
-      "queries": [
-        "Applied AI Engineer",
-        "GenAI Engineer",
-        "LLM Engineer"
-      ],
       "max_pages": 1,
       "candidate_related_queries": 3,
       "credit": "Himalayas: https://himalayas.app/"

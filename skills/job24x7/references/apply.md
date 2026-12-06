@@ -2,7 +2,7 @@
 
 ## Check the vacancy
 
-- Start with a candidate-selected job or an eligible listing covered by standing authorization. Open the official employer or ATS page using the host's supported browser tool. Follow the employer's public apply link. Verify identity, job title or requisition, posting status, job location, seniority, work mode, and known visa requirements.
+- Start with a candidate-selected job. Open the official employer or ATS page using the host's supported browser tool. Follow the employer's public apply link. Verify identity, job title or requisition, posting status, job location, seniority, work mode, and known visa requirements.
 - Respect the employer's candidate process and the host's permissions. Use a documented API only with the employer or partner credentials and authority needed for that exact ATS. Use the official application form for usual candidate-owned submissions. LinkedIn, Indeed, and other boards can be discovery sources while the application moves through a permitted employer route.
 - Call `verify_job` with the exact job ID when available, the official vacancy URL, the employer and title, a short observation, and open state. Pass `posted_at` only for an evidenced first-publication time with a timezone. Record the employer's supported `level` and explicit `minimum_relevant_years` when available. An alert arrival, an update timestamp, and an ATS republish date do not prove original publication. Compare `targets.location_countries` and the applicable work-authorization answers to the role.
 
@@ -15,8 +15,8 @@
 
 ## Send once and record proof
 
-1. Read back the completed form and selected file names. With `review_each`, obtain approval for the job, employer, CV, and any new answers before sending. With `preauthorized`, check the exact hostname, confirmed freshness, location and eligibility, ordinary consent, and the host's applicable permissions. In scheduled runs process only a bounded batch under this authorization. Use five as the default maximum when the candidate gave no smaller cap.
-2. Immediately before the single submit, call `reserve_application` with the same job ID, exact final form URL, CV basename or version, and authorization `reviewed` or `preauthorized`. Stop on a duplicate or an unfinished attempt. A reservation records intent only.
+1. Read back the completed form and selected file names to the candidate. Call `request_application_approval` with the job ID, exact final form URL, and CV basename or version. Pass the unmodified request to the candidate for review in their separate signer environment.
+2. The candidate signs through `job24x7 approve request.json --key private-reviewer.pem`. Wait for the candidate to return the resulting approval ID and code. Then call `reserve_application` with those two values immediately before submitting. A changed job, form, or configured résumé requires a new request. Stop on a duplicate, an unfinished attempt, or a missing approval.
 3. Submit through the official form if authorized, then look for a clear confirmation identifying the role, a matching employer email, or an authorized API receipt. Call `record_submission` with the reservation and concise evidence. On uncertain confirmation keep the reservation, check the employer portal or inbox, and avoid repeat submission. The candidate can run `job24x7 release` with the attempt ID only after confirming nothing was submitted.
 4. A new confirmed application gets `Awaiting response`. Acknowledgements, interviews, offers, rejections, withdrawals, and acceptances require separately observed evidence. Never send a second application to fix a tracker error. Call `sync_tracker` to retry the queued tracker write.
 

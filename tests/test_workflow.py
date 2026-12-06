@@ -1,16 +1,22 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from openpyxl import load_workbook
 
+from job24x7.approval import encode, payload
 from job24x7.alerts import PLATFORMS, collect_alerts, posting_url
+from job24x7.cli import main
 from job24x7.collect_jobs import collect, is_fresh, now_utc
+from job24x7.google_tracker import SCOPE, TrackerError
 from job24x7.profile import WorkflowError, prepare_answers, read_json
-from job24x7.tracker import ExcelTracker
+from job24x7.tracker import ExcelTracker, GoogleTracker, service_account_session
 from job24x7.workflow import Workflow
 
 
@@ -33,7 +39,9 @@ class WorkflowTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
-        self.service = Workflow(self.home)
+        self.reviewer = Ed25519PrivateKey.generate()
+        with patch.dict("os.environ", {"JOB24X7_REVIEWER_PUBLIC_KEY": encode(self.reviewer.public_key().public_bytes_raw())}):
+            self.service = Workflow(self.home)
         self.service.init()
 
     def profile(self, **patch_data):
@@ -48,8 +56,22 @@ class WorkflowTests(unittest.TestCase):
             True, "Official posting is open and has an Apply button.", posted_at=posted_at,
         )
 
-    def reserve(self, job):
-        return self.service.begin(job["job_id"], job["application_url"] + "/application", "reviewed", "cv.pdf")
+    def code(self, request):
+        return encode(self.reviewer.sign(payload(request)))
+
+    def reserve(self, job, form_url=None):
+        request = self.service.request_approval(job["job_id"], form_url or job["application_url"] + "/application", "cv.pdf")
+        return self.service.begin(request["approval_id"], self.code(request))
+
+    def public_job(self, url, title, posted_at, company="Example Employer"):
+        item = {
+            "id": 7, "absolute_url": url, "title": title,
+            "company_name": company, "first_published": posted_at,
+        }
+        with patch("job24x7.workflow.greenhouse_posting", return_value=item) as read:
+            record = self.service.verify_greenhouse("example", "7")
+        read.assert_called_once_with("https://boards-api.greenhouse.io/v1/boards/example/jobs/7")
+        return record
 
     def test_all_ten_platform_links_and_eight_alert_ingestion(self):
         self.assertEqual(set(LINKS), set(PLATFORMS))
@@ -79,9 +101,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(is_fresh({"posted_at": (now - timedelta(hours=24)).isoformat(),
                                    "posted_basis": "employer_first_published"}, now=now))
         observed = self.verify_job((now - timedelta(hours=2)).isoformat())
-        self.assertEqual(self.service.list_jobs()[0]["job_id"], observed["job_id"])
+        self.assertFalse(self.service.list_jobs())
+        self.assertEqual(self.service.list_jobs("review")[0]["posted_basis"], "caller_reported")
         with self.assertRaises(WorkflowError):
             self.verify_job("2026-12-07")
+        official = self.public_job(observed["application_url"], "Applied AI Engineer", (now - timedelta(hours=2)).isoformat())
+        self.assertEqual(self.service.list_jobs()[0]["job_id"], official["job_id"])
+        self.verify_job((now - timedelta(minutes=5)).isoformat())
+        self.assertEqual(self.service.list_jobs()[0]["posted_at"], official["posted_at"])
         self.service.verify(observed["application_url"], "Example Employer", "Applied AI Engineer", False, "Closed requisition")
         self.assertFalse(self.service.list_jobs())
 
@@ -126,16 +153,27 @@ class WorkflowTests(unittest.TestCase):
                 {"id": "a", "label": "Choice", "type": "select", "options": "Yes"}
             ])
         with self.assertRaises(WorkflowError):
-            self.service.begin(job["job_id"], LINKS["ashby"], "preauthorized")
+            self.service.begin(job["job_id"], "preauthorized")
 
-    def test_preauthorization_checks_host_and_original_timestamp(self):
+    def test_requires_a_signed_request_and_rejects_tampering_and_replay(self):
         self.profile(submission={"mode": "preauthorized", "allowed_hosts": ["jobs.ashbyhq.com"]})
-        self.verify_job()
-        job = self.verify_job((now_utc() - timedelta(hours=2)).isoformat())
+        job = self.verify_job()
+        request = self.service.request_approval(job["job_id"], LINKS["ashby"] + "/application")
+        identity = request["approval_id"]
         with self.assertRaises(WorkflowError):
-            self.service.begin(job["job_id"], "https://jobs.ashbyhq.com.example.invalid/apply", "preauthorized")
-        attempt = self.service.begin(job["job_id"], LINKS["ashby"] + "/application", "preauthorized")
+            self.service.begin(identity, "reviewed")
+        wrong = Ed25519PrivateKey.generate()
+        with self.assertRaises(WorkflowError):
+            self.service.begin(identity, encode(wrong.sign(payload(request))))
+        changed = {**request, "application": {**request["application"], "form_url": "https://other.example/apply"}}
+        with self.assertRaises(WorkflowError):
+            self.service.begin(identity, self.code(changed))
+        code = self.code(request)
+        attempt = self.service.begin(identity, code)
         self.assertEqual(attempt["job_id"], job["job_id"])
+        self.service.release(job["job_id"], attempt["attempt_id"], True)
+        with self.assertRaises(WorkflowError):
+            self.service.begin(identity, code)
 
     def test_excel_end_to_end_duplicate_prevention_and_response(self):
         target = self.home / "Applications.xlsx"
@@ -143,6 +181,7 @@ class WorkflowTests(unittest.TestCase):
         book.create_sheet("Manual notes")["A1"] = "=1+1"
         book.save(target)
         book.close()
+        original_bytes = target.read_bytes()
         job = self.verify_job()
         attempt = self.reserve(job)
         with self.assertRaises(WorkflowError):
@@ -152,6 +191,7 @@ class WorkflowTests(unittest.TestCase):
         self.service.receipt(job["job_id"], attempt["attempt_id"], "confirmation_page", "Application received")
         result = self.service.response(job["job_id"], "Interview", "=1+2")
         self.assertEqual(result["sync"]["synced"], 1)
+        self.assertEqual(target.with_name("Applications.before-job24x7.xlsx").read_bytes(), original_bytes)
         with self.assertRaises(WorkflowError):
             self.service.response(job["job_id"], "Acknowledged", "Delayed generic acknowledgment.")
         book = load_workbook(target)
@@ -176,7 +216,7 @@ class WorkflowTests(unittest.TestCase):
         )
         self.reserve(original)
         with self.assertRaises(WorkflowError):
-            self.service.begin(alias["job_id"], LINKS["ashby"] + "/application", "reviewed")
+            self.reserve(alias, LINKS["ashby"] + "/application")
 
     def test_cv_setup_saves_confirmed_fields_without_replacing_existing_data(self):
         cv = self.home / "candidate.txt"
@@ -222,7 +262,7 @@ class WorkflowTests(unittest.TestCase):
     def test_posting_window_override_preserves_saved_choice_and_evidence(self):
         now = now_utc()
         self.service.save_profile({"targets": {"freshness_hours": 24}}, confirmed=True)
-        old = self.verify_job((now - timedelta(days=3)).isoformat())
+        old = self.public_job(LINKS["ashby"], "Applied AI Engineer", (now - timedelta(days=3)).isoformat())
         undated = self.service.verify(
             "https://example.test/another-job", "Synthetic Employer", "Applied AI Engineer",
             True, "Employer page has no publication time.",
@@ -237,10 +277,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_experience_filter_reuses_saved_jobs_after_a_search_change(self):
         def job(slug, title, **evidence):
-            return self.service.verify(
-                f"https://example.test/{slug}", "Synthetic Employer", title, True, "Official test evidence",
-                posted_at=(now_utc() - timedelta(hours=1)).isoformat(), **evidence,
-            )["job_id"]
+            record = self.public_job(f"https://example.test/{slug}", title,
+                                     (now_utc() - timedelta(hours=1)).isoformat(), "Synthetic Employer")
+            if evidence:
+                self.service.verify(record["application_url"], record["company"], record["title"],
+                                    True, "Synthetic review.", **evidence)
+            return record["job_id"]
 
         senior = job("senior", "Senior Software Engineer", minimum_relevant_years=4)
         junior = job("junior", "Junior Software Engineer")
@@ -283,9 +325,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_related_titles_respect_cv_skills_punctuation_and_exclusions(self):
         def post(slug, title):
-            return self.service.verify(
-                f"https://example.test/{slug}", "Example Employer", title, True, "Synthetic official evidence",
-                posted_at=(now_utc() - timedelta(hours=1)).isoformat(),
+            return self.public_job(
+                f"https://example.test/{slug}", title, (now_utc() - timedelta(hours=1)).isoformat(),
             )["job_id"]
 
         ai = post("ai", "Senior Software Engineer – Python & AI")
@@ -306,18 +347,68 @@ class WorkflowTests(unittest.TestCase):
         self.service.save_profile({"targets": {"related_titles": []}}, confirmed=True)
         self.assertEqual(self.service.list_jobs(), [])
 
-    def test_suggested_titles_need_approval_for_preauthorized_applications(self):
-        self.profile(submission={"mode": "preauthorized", "allowed_hosts": ["example.test"]})
-        self.service.save_profile({"targets": {"titles": ["Applied AI Engineer"]}}, confirmed=True)
-        job = self.service.verify(
-            "https://example.test/job", "Example Employer", "AI Software Engineer",
-            True, "Synthetic original first publication.", posted_at=(now_utc() - timedelta(hours=1)).isoformat(),
-        )
-        with self.assertRaises(WorkflowError):
-            self.service.begin(job["job_id"], job["application_url"], "preauthorized")
-        self.service.save_profile({"targets": {"related_titles": ["AI Software Engineer"]}}, confirmed=True)
-        attempt = self.service.begin(job["job_id"], job["application_url"], "preauthorized")
-        self.assertEqual(attempt["job_id"], job["job_id"])
+    def test_cv_change_and_expiry_invalidate_previous_approval(self):
+        resume = self.home / "cv.pdf"
+        resume.write_bytes(b"Original test CV")
+        self.profile(documents={"resume": resume.name})
+        job = self.verify_job()
+        request = self.service.request_approval(job["job_id"], job["application_url"])
+        code = self.code(request)
+        resume.write_bytes(b"Changed test CV")
+        with self.assertRaisesRegex(WorkflowError, "CV changed"):
+            self.service.begin(request["approval_id"], code)
+        resume.write_bytes(b"Original test CV")
+        with patch("job24x7.workflow.now_utc", return_value=now_utc() + timedelta(minutes=16)):
+            with self.assertRaisesRegex(WorkflowError, "expired"):
+                self.service.begin(request["approval_id"], code)
+
+    def test_malformed_inbox_file_does_not_stop_collection(self):
+        inbox = self.home / "inbox"
+        (inbox / "bad.json").write_text("{", encoding="utf-8")
+        linked_in = "https://www.linkedin.com/comm/jobs/view/1234567890?trackingId=abc"
+        self.assertEqual(posting_url(linked_in), ("linkedin", "https://www.linkedin.com/jobs/view/1234567890"))
+        (inbox / "good.json").write_text(json.dumps([{"url": linked_in, "title": "Engineer"}]), encoding="utf-8")
+        config = {"sources": [
+            {"adapter": "alerts", "platform": "linkedin", "name": "LinkedIn"},
+            {"adapter": "greenhouse", "slug": "example", "platform": "greenhouse", "name": "Example"},
+        ]}
+        with patch("job24x7.collect_jobs.Fetcher.get", return_value=({"jobs": []}, "cached", now_utc().isoformat(), "")):
+            result = collect(config, self.home / "discovery", inbox=inbox, include_mail=False)
+        alert, public = result["sources"]
+        self.assertEqual(alert["fetched"], 1)
+        self.assertEqual(alert["delivery"]["local_alerts"], "partial")
+        self.assertEqual(alert["delivery"]["file_errors"], [{"file": "bad.json", "error": "JSONDecodeError"}])
+        self.assertEqual(public["status"], "success-empty")
+
+    def test_slow_tracker_sync_allows_concurrent_receipts_and_ordered_retry(self):
+        job = self.verify_job()
+        other = self.service.verify("https://example.test/second", "Another Employer", "AI Engineer",
+                                    True, "Synthetic opening")
+        first = self.reserve(job)
+        second = self.reserve(other)
+        started, finish = Event(), Event()
+        original_sync = ExcelTracker.sync
+
+        def delayed(tracker, application, response):
+            started.set()
+            if not finish.wait(10):
+                raise TimeoutError("Test did not release the simulated tracker")
+            original_sync(tracker, application, response)
+
+        with patch.object(ExcelTracker, "sync", delayed), ThreadPoolExecutor(max_workers=2) as executor:
+            first_receipt = executor.submit(self.service.receipt, job["job_id"], first["attempt_id"],
+                                            "confirmation_page", "Synthetic receipt")
+            try:
+                self.assertTrue(started.wait(5))
+                saved = executor.submit(self.service.receipt, other["job_id"], second["attempt_id"],
+                                        "confirmation_page", "Second synthetic receipt").result(timeout=4)
+                self.assertTrue(saved["logged"])
+                self.assertTrue(saved["sync"]["busy"])
+                self.assertEqual(saved["sync"]["pending"], 2)
+            finally:
+                finish.set()
+            self.assertEqual(first_receipt.result(timeout=5)["sync"]["synced"], 1)
+        self.assertEqual(self.service.sync(), {"synced": 1, "pending": 0})
 
     def test_dry_run_redacts_values_and_audit_requires_actual_receipt(self):
         self.profile(contact={"email": "synthetic@example.test"})
@@ -345,14 +436,50 @@ class WorkflowTests(unittest.TestCase):
     def test_standalone_search_uses_one_off_titles_and_skips_mail(self):
         self.service.save_profile({"targets": {"titles": ["Data Analyst"], "freshness_hours": 24}}, confirmed=True)
         employer = "https://example.test/role"
-        self.service.verify(employer, "Example Employer", "Applied AI Engineer", True, "Synthetic evidence",
-                            posted_at=(now_utc() - timedelta(hours=48)).isoformat())
+        self.public_job(employer, "Applied AI Engineer", (now_utc() - timedelta(hours=48)).isoformat())
         with patch.object(self.service, "fetch", return_value={"unique_seen_this_run": 1, "sources": []}) as fetch:
             report = self.service.search(["Applied AI Engineer"], hours=168, include_review=True)
         self.assertEqual(report["verified_matches"][0]["application_url"], employer)
         self.assertFalse(fetch.call_args.kwargs["include_mail"])
         self.assertEqual(self.service.profile()["targets"]["titles"], ["Data Analyst"])
         self.assertEqual(self.service.profile()["targets"]["freshness_hours"], 24)
+
+    def test_watch_continues_after_expected_cycle_errors(self):
+        with patch.object(Workflow, "sync", side_effect=KeyError("missing field")), patch.object(
+            Workflow, "fetch", side_effect=TypeError("malformed item")
+        ) as fetch, patch("job24x7.cli.print_json") as report, patch("job24x7.cli.time.sleep", side_effect=KeyboardInterrupt):
+            self.assertEqual(main(["--home", str(self.home), "watch", "--no-mail"]), 130)
+        fetch.assert_called_once_with(False)
+        self.assertEqual(report.call_count, 2)
+
+    def test_new_google_tracker_defaults_to_dedicated_service_account(self):
+        other_home = self.home / "google-profile"
+        with patch("job24x7.cli.print_json"):
+            self.assertEqual(main(["--home", str(other_home), "init", "--google-sheet", "example"]), 0)
+        self.assertEqual(Workflow(other_home).settings()["tracker"]["auth"], "service-account")
+        with patch("job24x7.tracker.service_account_session") as session, patch("job24x7.tracker.Tracker") as tracker:
+            GoogleTracker("example", 2, "service-account")
+        tracker.assert_called_once_with(session.return_value, "example", 2)
+        tracker.connect.assert_not_called()
+
+    def test_service_account_auth_rejects_legacy_keys_and_non_google_token_urls(self):
+        credentials = self.home / "test-key.json"
+        with patch.dict("os.environ", {"JOB24X7_GOOGLE_SERVICE_ACCOUNT_FILE": str(credentials)}):
+            for info in (
+                {"type": "authorized_user", "token_uri": "https://oauth2.googleapis.com/token"},
+                {"type": "service_account", "token_uri": "https://example.test/token"},
+            ):
+                credentials.write_text(json.dumps(info), encoding="utf-8")
+                with self.assertRaisesRegex(TrackerError, "dedicated Google tracker"):
+                    service_account_session()
+            info = {"type": "service_account", "token_uri": "https://oauth2.googleapis.com/token"}
+            credentials.write_text(json.dumps(info), encoding="utf-8")
+            with patch("google.oauth2.service_account.Credentials.from_service_account_info") as parse, patch(
+                "google.auth.transport.requests.AuthorizedSession"
+            ) as session:
+                self.assertIs(service_account_session(), session.return_value)
+            parse.assert_called_once_with(info, scopes=[SCOPE])
+            session.assert_called_once_with(parse.return_value)
 
     def test_queued_excel_write_survives_worksheet_busy_and_restarts(self):
         job = self.verify_job()
