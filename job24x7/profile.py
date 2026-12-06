@@ -24,7 +24,7 @@ PROFILE_FIELDS = {
     "contact": {"email", "phone", "city", "country", "utc_offset_hours", "linkedin", "github", "portfolio"},
     "documents": {"resume", "cover_letter"},
     "employment": {"notice_days", "start_date", "experience_years", "skills", "skills_years"},
-    "targets": {"titles", "exclude_titles", "location_countries", "freshness_hours",
+    "targets": {"titles", "related_titles", "exclude_titles", "location_countries", "freshness_hours",
                 "career_stage", "levels", "relevant_experience_years"},
     "preferences": {"remote", "hybrid", "on_site", "relocation"},
 }
@@ -78,7 +78,7 @@ def merge_candidate_profile(profile, patch, home):
                 elif field in {"experience_years", "relevant_experience_years"}:
                     if not experience_years(value):
                         raise WorkflowError("Specify confirmed years of experience as a nonnegative number.")
-                elif field in {"levels", "skills", "titles", "exclude_titles", "location_countries"}:
+                elif field in {"levels", "skills", "titles", "related_titles", "exclude_titles", "location_countries"}:
                     if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
                         raise WorkflowError(f"{field} must be a list of nonempty strings.")
                     value = list(dict.fromkeys(item.strip() for item in value))

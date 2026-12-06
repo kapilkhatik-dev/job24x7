@@ -21,6 +21,7 @@
   },
   "targets": {
     "titles": [],
+    "related_titles": null,
     "exclude_titles": [],
     "location_countries": [],
     "freshness_hours": null,

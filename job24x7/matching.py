@@ -15,6 +15,42 @@ LEVEL_PATTERNS = {
 }
 
 
+AI_TITLE_FAMILY = (
+    "Applied AI Engineer", "Applied AI Developer", "Generative AI Engineer", "GenAI Engineer",
+    "Gen AI Engineer", "LLM Engineer", "Large Language Model Engineer", "Agentic AI Engineer",
+    "AI Software Engineer", "AI Application Engineer", "AI Engineer",
+)
+AI_SCOPE_WORDS = {"ai", "genai", "llm", "agentic"}
+
+
+def title_words(text):
+    return " ".join(re.findall(r"[\w+#]+", text.casefold()))
+
+
+def contains_title(title, phrase):
+    words = title_words(phrase)
+    return bool(words) and f" {words} " in f" {title} "
+
+
+def discovery_targets(profile):
+    targets = dict(profile.get("targets", {}))
+    primary = targets.get("titles") or []
+    ai_target = any(
+        contains_title(title_words(title), phrase)
+        for title in primary for phrase in AI_TITLE_FAMILY
+    )
+    automatic = targets.get("related_titles") is None and ai_target
+    suggestions = list(AI_TITLE_FAMILY) if automatic else []
+    if automatic:
+        skills = {title_words(skill) for skill in profile.get("employment", {}).get("skills") or []}
+        if skills & {"mlops", "llmops", "docker", "kubernetes", "fastapi", "model serving"}:
+            suggestions.append("AI Platform Engineer")
+    primary_words = {title_words(term) for term in primary}
+    targets["suggested_titles"] = [term for term in suggestions if title_words(term) not in primary_words]
+    targets["suggest_ai_engineering"] = automatic
+    return targets
+
+
 def title_level(title):
     signals = [level for level, pattern in LEVEL_PATTERNS.items() if re.search(pattern, title, re.I)]
     if set(signals) <= {"entry", "junior"} and signals:
@@ -25,17 +61,30 @@ def title_level(title):
 def match_listing(job, targets):
     """Resolve matches at read time so a profile change affects saved jobs as well."""
     title = job.get("title") or ""
-    normalized = title.casefold()
-    terms = targets.get("titles") or []
+    normalized = title_words(title)
+    primary = targets.get("titles") or []
+    related = targets.get("related_titles") or []
+    suggestions = targets.get("suggested_titles") or []
     blocked = targets.get("exclude_titles") or []
     relevance = job.get("relevance", "Relevant")
     level = job.get("verified_level") or title_level(title)
-    if any(term.casefold() in normalized for term in blocked):
-        relevance = "Excluded"
+    title_match = "unfiltered"
+    if any(contains_title(normalized, term) for term in blocked):
+        relevance, title_match = "Excluded", "excluded"
     elif job.get("_adapter") == "alerts" and not job.get("verified_at"):
-        relevance = "Needs review"
-    elif terms:
-        relevance = "Relevant" if any(term.casefold() in normalized for term in terms) else "Excluded"
+        relevance, title_match = "Needs review", "unverified"
+    elif primary or related or suggestions:
+        if any(contains_title(normalized, term) for term in primary):
+            relevance, title_match = "Relevant", "primary"
+        elif any(contains_title(normalized, term) for term in related):
+            relevance, title_match = "Relevant", "related"
+        elif (any(contains_title(normalized, term) for term in suggestions)
+              or (targets.get("suggest_ai_engineering")
+                  and AI_SCOPE_WORDS.intersection(normalized.split())
+                  and any(contains_title(normalized, term) for term in ("Software Engineer", "Backend Engineer")))):
+            relevance, title_match = "Relevant", "suggested"
+        else:
+            relevance, title_match = "Excluded", "outside_target"
 
     levels = targets.get("levels") or CAREER_LEVELS.get(targets.get("career_stage"))
     minimum = job.get("minimum_relevant_years")
@@ -61,7 +110,7 @@ def match_listing(job, targets):
     elif priority == "Excluded" or fit == "review":
         priority = "Review"
     return {
-        **job, "relevance": relevance, "priority": priority, "experience_level": level,
+        **job, "relevance": relevance, "priority": priority, "title_match": title_match, "experience_level": level,
         "experience_fit": fit, "experience_reason": reason,
     }
 

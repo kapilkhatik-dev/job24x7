@@ -18,7 +18,7 @@ On Windows PowerShell
 $jobRuntime = Join-Path $env:USERPROFILE '.job24x7\runtime'
 python -m venv $jobRuntime
 $jobPython = Join-Path $jobRuntime 'Scripts\python.exe'
-& $jobPython -m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.2.0"
+& $jobPython -m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.3.0"
 & $jobPython -m job24x7.cli init
 ```
 
@@ -27,7 +27,7 @@ On macOS or Linux
 ```sh
 job_runtime="$HOME/.job24x7/runtime"
 python -m venv "$job_runtime"
-"$job_runtime/bin/python" -m pip install 'job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.2.0'
+"$job_runtime/bin/python" -m pip install 'job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.3.0'
 "$job_runtime/bin/python" -m job24x7.cli init
 ```
 
@@ -63,7 +63,7 @@ Start a new local session with `$job24x7` in Codex or `/job24x7:job24x7` in Clau
 
 > Use Job24x7 to set up my search from my attached CV. Ask only for missing details, suggest roles that fit my experience, and search the last 7 days after I confirm the profile.
 
-Job24x7 asks for a CV when one is missing and drafts the private profile from the facts it can verify in that file. It proposes search titles and a career stage based on the work shown. A fresher gets entry-level, trainee, graduate, or junior searches. An experienced candidate gets levels supported by their relevant work. A career switcher can use a different level for their new field. You confirm the summary before saving. For application answers, the agent uses confirmed CV and profile facts and asks for required information they do not cover.
+Job24x7 asks for a CV when one is missing and drafts the private profile from the facts it can verify in that file. It proposes primary titles, related titles, and a career stage based on the work shown. For example, a CV showing LLM applications may support GenAI Engineer, LLM Engineer, and AI Software Engineer searches. A fresher gets entry-level, trainee, graduate, or junior searches. An experienced candidate gets levels supported by their relevant work. A career switcher can use a different level for their new field. You confirm the summary before saving. For application answers, the agent uses confirmed CV and profile facts and asks for required information they do not cover.
 
 Choose the last 24 hours, 3 days, 7 days, 30 days, or a custom rolling window. Without a saved choice, the runtime uses 24 hours. Say “use the last 7 days for this search” for a one-off change, or “make 7 days my default” to save it. In the CLI, `job24x7 list --scope fresh --hours 168` changes only that listing command. [CV setup and experience matching](skills/job24x7/references/questionnaire.md)
 
@@ -99,6 +99,7 @@ On Linux or macOS, the equivalent commands are under `.venv/bin/`. The runtime d
 
 | Platform | Collection path |
 |---|---|
+| Greenhouse | Public APIs for ten bundled employer boards, including GitLab, Nearform, Canonical, Grafana Labs, and Databricks |
 | Ashby | Public posting API for configured employer boards |
 | Himalayas | Public keyword search API |
 | LinkedIn | Official alert email or job link import |
@@ -110,9 +111,9 @@ On Linux or macOS, the equivalent commands are under `.venv/bin/`. The runtime d
 | Japan Dev | Official alert email or job link import |
 | Welcome to the Jungle | Official alert email or job link import |
 
-Edit `sources.json` under your private home to add Ashby employer slugs or optional ATS adapters. Himalayas uses your saved target titles as keyword queries. To keep custom queries on that source, set `candidate_queries` to `false`. The two example Ashby boards illustrate configuration. Where a platform delivers job alerts, route them to a dedicated mail folder and set `JOB24X7_IMAP_HOST`, `JOB24X7_IMAP_USER`, `JOB24X7_IMAP_PASSWORD`, and `JOB24X7_IMAP_FOLDER` in the worker's secret environment. Use a dedicated mailbox or app credential if the provider supports it. The worker opens the configured folder read-only over TLS and inspects up to 30 recent messages per cycle. You can also place an exported `.eml` or a JSON array of `{"url":"https://…","title":"…"}` entries in `inbox/`. The alert adapter recognizes exact job links. Tracking-only redirects and unsupported link formats can be imported by opening them in the candidate's browser and supplying the resolved job URL.
+The [bundled Greenhouse boards](job24x7/employer_boards.json) are included for new and existing profiles. Edit your private `sources.json` to add your own employer boards. Set `include_default_boards` to `false` to turn off the bundled pack, or add an entry with the same adapter and slug and set `enabled` to `false` to skip one board. Himalayas uses your primary titles and up to three related title queries by default. Set `candidate_queries` to `false` to keep custom queries, or adjust `candidate_related_queries` to change how many alternatives it sends. Where a platform delivers job alerts, route them to a dedicated mail folder and set `JOB24X7_IMAP_HOST`, `JOB24X7_IMAP_USER`, `JOB24X7_IMAP_PASSWORD`, and `JOB24X7_IMAP_FOLDER` in the worker's secret environment. Use a dedicated mailbox or app credential if the provider supports it. The worker opens the configured folder read-only over TLS and inspects up to 30 recent messages per cycle. You can also place an exported `.eml` or a JSON array of `{"url":"https://…","title":"…"}` entries in `inbox/`. The alert adapter recognizes exact job links. Tracking-only redirects and unsupported link formats can be imported by opening them in the candidate's browser and supplying the resolved job URL.
 
-The shortlist requires original employer publication within your selected window and uses your confirmed career stage or levels. When an employer states a relevant minimum, Job24x7 checks it against your confirmed relevant experience. Jobs with uncertain dates or levels can be reviewed against the employer page. A wider window can include older jobs the sources returned. The configured feeds and saved alerts determine coverage. Feed refresh times, Ashby republish times, and inbox arrival times are insufficient to establish original publication. The results and collection health are in the private `discovery/` directory. [Ashby Posting API](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Himalayas Jobs API](https://himalayas.app/api)
+The shortlist requires original employer publication within your selected window and uses your confirmed career stage or levels. When an employer states a relevant minimum, Job24x7 checks it against your confirmed relevant experience. Jobs with uncertain dates or levels can be reviewed against the employer page. A wider window can include older jobs the sources returned. The configured feeds and saved alerts determine coverage. Greenhouse matches use the employer record's `first_published` field, with its API evidence link. Feed refresh times, Ashby republish times, and inbox arrival times are insufficient to establish original publication. The results and collection health are in the private `discovery/` directory. [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html#retrieve-a-job) · [Ashby Posting API](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Himalayas Jobs API](https://himalayas.app/api)
 
 ## Apply and track
 

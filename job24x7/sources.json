@@ -2,6 +2,7 @@
   "cache_hours": 1,
   "request_timeout_seconds": 15,
   "request_spacing_seconds": 1,
+  "include_default_boards": true,
   "sources": [
     {
       "name": "Ashby / Sarvam",
@@ -27,6 +28,7 @@
         "LLM Engineer"
       ],
       "max_pages": 1,
+      "candidate_related_queries": 3,
       "credit": "Himalayas: https://himalayas.app/"
     },
     {

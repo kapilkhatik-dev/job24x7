@@ -10,7 +10,8 @@ CORE = (
     ".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
     ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".dockerignore", ".gitignore",
     ".mcp.json", "mcp.json", "mcp.codex.json", "plugin.json", "pyproject.toml", "README.md", "LICENSE", "Dockerfile",
-    "job24x7/profile.example.json", "job24x7/sources.json", "scripts/package_release.py", "scripts/launch_mcp.py",
+    "job24x7/profile.example.json", "job24x7/sources.json", "job24x7/employer_boards.json",
+    "scripts/package_release.py", "scripts/launch_mcp.py",
 )
 
 

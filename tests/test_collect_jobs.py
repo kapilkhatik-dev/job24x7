@@ -131,6 +131,35 @@ class CollectorTests(unittest.TestCase):
             collector.extract_items("remotive", {"message": "blocked"})
         self.assertEqual(collector.extract_items("remotive", {"jobs": []}), [])
 
+    def test_bundled_boards_enable_for_existing_configs_and_respect_overrides(self):
+        configured = self.root / "sources.json"
+        disabled = {"name": "My Nearform Board", "adapter": "greenhouse", "slug": "nearform", "enabled": False}
+        payload = {"sources": [disabled]}
+        configured.write_text(json.dumps(payload), encoding="utf-8-sig")
+        merged = collector.load_source_config(configured)["sources"]
+        self.assertEqual(len(merged), 10)
+        self.assertEqual([item for item in merged if item["slug"] == "nearform"], [disabled])
+        self.assertTrue(any(item["slug"] == "grafanalabs" for item in merged))
+        payload["include_default_boards"] = False
+        configured.write_text(json.dumps(payload), encoding="utf-8")
+        self.assertEqual(collector.load_source_config(configured)["sources"], [disabled])
+
+    def test_greenhouse_first_publication_is_the_only_qualifying_date(self):
+        source = {"name": "Employer", "adapter": "greenhouse", "slug": "employer", "include_content": False}
+        now = collector.now_utc()
+        item = {"id": 123, "title": "AI Software Engineer", "absolute_url": "https://example.test/job",
+                "updated_at": now.isoformat()}
+        missing = collector.normalize(source, item, now.isoformat())
+        self.assertEqual(missing["posted_basis"], "unknown")
+        self.assertFalse(collector.is_fresh(missing, 168, now))
+        self.assertNotIn("date_evidence_url", missing)
+
+        dated = collector.normalize(source, dict(item, first_published=(now - collector.timedelta(days=2)).isoformat()), now.isoformat())
+        self.assertFalse(collector.is_fresh(dated, 24, now))
+        self.assertTrue(collector.is_fresh(dated, 168, now))
+        self.assertEqual(dated["date_evidence_url"], "https://boards-api.greenhouse.io/v1/boards/employer/jobs/123")
+        self.assertEqual(list(collector.endpoint_urls(source)), ["https://boards-api.greenhouse.io/v1/boards/employer/jobs"])
+
     def test_source_health_distinguishes_http_error_from_empty(self):
         config = {"sources": [{"name": "Remotive", "adapter": "remotive"}]}
         with patch.object(collector.Fetcher, "get", side_effect=collector.SourceError("HTTP 429")):

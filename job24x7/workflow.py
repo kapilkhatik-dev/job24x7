@@ -12,9 +12,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from .collect_jobs import canonical_url, collect, is_fresh, iso_instant, now_utc, stable_id
+from .collect_jobs import canonical_url, collect, is_fresh, iso_instant, load_source_config, now_utc, stable_id
 from .google_tracker import TrackerError
-from .matching import match_listing, review_match, shortlist_match
+from .matching import discovery_targets, match_listing, review_match, shortlist_match, title_words
 from .profile import (
     CAREER_LEVELS, JOB_LEVELS, PROFILE_FIELDS, WorkflowError, document_path, experience_years,
     https_url, merge_candidate_profile, posting_hours, prepare_answers, read_json,
@@ -95,10 +95,12 @@ class Workflow:
         if not self.config_file.is_file():
             return {"initialized": False, "profile_path": str(self.profile_file)}
         profile = self.profile()
-        targets = profile.get("targets", {})
+        targets = discovery_targets(profile)
         resume = document_path(profile.get("documents", {}).get("resume"), self.home)
         choices = {
             "titles": targets.get("titles") or [],
+            "related_titles": targets.get("related_titles"),
+            "suggested_related_titles": targets["suggested_titles"],
             "exclude_titles": targets.get("exclude_titles") or [],
             "location_countries": targets.get("location_countries") or [],
             "career_stage": targets.get("career_stage"),
@@ -165,16 +167,20 @@ class Workflow:
 
     def fetch(self, include_mail=True):
         profile = self.profile()
-        config = read_json(self.sources_file)
-        targets = profile.get("targets", {})
+        config = load_source_config(self.sources_file)
+        targets = discovery_targets(profile)
         config["candidate_targets"] = targets
-        if targets.get("titles"):
-            # Use the candidate's own role phrases as the remote keyword search.
-            config["sources"] = [
-                {**source, "queries": targets["titles"]}
-                if source["adapter"] == "himalayas" and source.get("candidate_queries", True) else source
-                for source in config["sources"]
-            ]
+        if targets.get("titles") or targets.get("related_titles"):
+            for source in config["sources"]:
+                if source["adapter"] != "himalayas" or not source.get("candidate_queries", True):
+                    continue
+                primary = targets.get("titles") or []
+                related = targets.get("related_titles") or targets["suggested_titles"]
+                extra_queries = max(0, int(source.get("candidate_related_queries", 3)))
+                queries = {}
+                for term in primary + related[:extra_queries]:
+                    queries.setdefault(title_words(term), term)
+                source["queries"] = list(queries.values())
         contact = profile.get("contact", {})
         if contact.get("country"):
             config.setdefault("country_name", contact["country"])
@@ -204,7 +210,7 @@ class Workflow:
         raise WorkflowError("Unknown job ID. Fetch jobs first or verify a specific employer link.")
 
     def list_jobs(self, scope="fresh", limit=25, hours=None):
-        targets = self.profile().get("targets", {})
+        targets = discovery_targets(self.profile())
         hours = posting_hours(targets.get("freshness_hours"), hours)
         if scope not in {"fresh", "review", "all"} or type(limit) is not int or not 1 <= limit <= 100:
             raise WorkflowError("Scope must be fresh, review, or all. Limit must be 1 to 100.")
@@ -231,8 +237,8 @@ class Workflow:
                 continue
             item = {key: job.get(key) for key in (
                 "job_id", "title", "company", "application_url", "location", "posted_at", "posted_basis",
-                "source", "platform", "open", "last_observed_at", "relevance", "experience_level",
-                "experience_fit", "experience_reason", "minimum_relevant_years",
+                "source", "platform", "open", "last_observed_at", "relevance", "experience_level", "date_evidence_url",
+                "title_match", "experience_fit", "experience_reason", "minimum_relevant_years",
             )}
             item["fresh"] = freshness
             item["posting_window_hours"] = hours
@@ -260,7 +266,7 @@ class Workflow:
             posted = timestamp(posted_at)
             if posted > now_utc():
                 raise WorkflowError("The date the employer first published the vacancy cannot be in the future.")
-            job.update(posted_at=posted.isoformat(), posted_basis="employer_first_published")
+            job.update(posted_at=posted.isoformat(), posted_basis="employer_first_published", date_evidence_url=url)
         if level is not None:
             if not isinstance(level, str) or level not in JOB_LEVELS:
                 raise WorkflowError("Use an employer-supported Job24x7 level or omit it.")
@@ -271,7 +277,7 @@ class Workflow:
             job["minimum_relevant_years"] = minimum_relevant_years
         job.update(application_url=url, title=title, company=company, open=is_open,
                    verified_at=now_utc().isoformat(), verification_evidence=evidence, relevance="Relevant")
-        job = match_listing(job, self.profile().get("targets", {}))
+        job = match_listing(job, discovery_targets(self.profile()))
         if location:
             job["location"] = short_text(location, "the employer's location")
         with self.private_db(write=True) as connection:
@@ -302,10 +308,12 @@ class Workflow:
         authorized = authorization == "reviewed"
         if authorization == "preauthorized":
             submission = profile.get("submission", {})
-            targets = profile.get("targets", {})
+            targets = discovery_targets(profile)
+            match = match_listing(job, targets)
             authorized = (submission.get("mode") == "preauthorized"
                           and urlsplit(form_url).hostname in submission.get("allowed_hosts", [])
-                          and shortlist_match(match_listing(job, targets))
+                          and shortlist_match(match)
+                          and match["title_match"] != "suggested"
                           and is_fresh(job, posting_hours(targets.get("freshness_hours")), now))
         if not authorized:
             raise WorkflowError("Use explicit approval or a matching preauthorized policy for this job.")

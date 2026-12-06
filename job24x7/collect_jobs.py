@@ -7,6 +7,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 import hashlib
 import html
+from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ EXPORT_FIELDS = [
     "priority", "matched_skills", "relevance", "country_restrictions",
     "timezone_restrictions", "relocation", "visa_sponsorship", "source",
     "source_url", "published_date", "posted_at", "posted_basis", "platform", "last_checked", "notes",
-    "experience_level", "experience_fit", "minimum_relevant_years", "experience_reason",
+    "date_evidence_url", "title_match", "experience_level", "experience_fit", "minimum_relevant_years", "experience_reason",
     "relevance_reason", "source_credit",
 ]
 HUMAN_FIELDS = {"application_status", "followup_status", "date_applied", "followup_due", "notes"}
@@ -391,6 +392,9 @@ def normalize(source, item, checked_at):
         "_description": plain(description), "_source_id": str(source_id), "_adapter": adapter,
         "_attributions": [{"source": name, "source_url": str(source_url), "application_url": application, "credit": source.get("credit", name)}],
     }
+    if adapter == "greenhouse" and posted_at and source.get("slug") and str(source_id).isdigit():
+        slug = valid_slug(source["slug"])
+        record["date_evidence_url"] = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{source_id}"
     record["_expiry_date"] = iso_day(item.get("expiryDate")) if adapter == "himalayas" else ""
     return record
 
@@ -434,7 +438,7 @@ def upsert_record(connection, incoming, discovered_on):
             record = {**old, "_attributions": record["_attributions"]}
         if old.get("posted_basis") == "employer_first_published":
             if record.get("posted_basis") != "employer_first_published" or old.get("posted_verified_url"):
-                for key in ("posted_at", "posted_basis", "published_date", "posted_verified_url"):
+                for key in ("posted_at", "posted_basis", "published_date", "posted_verified_url", "date_evidence_url"):
                     if key in old:
                         record[key] = old[key]
         record["first_found"] = old["first_found"]
@@ -642,6 +646,17 @@ class Fetcher:
         raise SourceError(failure or "Unknown request failure")
 
 
+def load_source_config(path):
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    if config.get("include_default_boards", True):
+        boards = json.loads(files("job24x7").joinpath("employer_boards.json").read_text(encoding="utf-8"))
+        existing = {(source["adapter"], source.get("slug")) for source in config["sources"]}
+        config["sources"].extend(
+            board for board in boards if (board["adapter"], board["slug"]) not in existing
+        )
+    return config
+
+
 def endpoint_urls(source):
     """Only documented fixed endpoints; no arbitrary next-link following."""
     adapter = source["adapter"]
@@ -660,7 +675,8 @@ def endpoint_urls(source):
             yield f"https://{domain}/api/job-board-api?page={page}"
     elif adapter == "greenhouse":
         slug = valid_slug(source["slug"])
-        yield f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
+        content = "?content=true" if source.get("include_content", True) else ""
+        yield f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs{content}"
     elif adapter == "lever":
         slug = valid_slug(source["slug"])
         domain = "api.eu.lever.co" if source.get("region") == "EU" else "api.lever.co"
@@ -836,7 +852,7 @@ def main(argv=None):
     home = Path(os.environ.get("JOB24X7_HOME", Path.home() / ".job24x7")).expanduser()
     output_dir = args.output_dir or home / ("offline-preview" if args.offline else "discovery")
     try:
-        config = json.loads(args.config.read_text(encoding="utf-8"))
+        config = load_source_config(args.config)
         seed_jobs = args.seed_jobs or (args.config.resolve().parent / config["seed_jobs"] if config.get("seed_jobs") else None)
         summary = collect(config, output_dir, args.offline, args.import_tracker, seed_jobs, inbox=home / "inbox")
         print(json.dumps({key: value for key, value in summary.items() if key != "sources"}, indent=2))

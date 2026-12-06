@@ -281,6 +281,44 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(source["queries"], ["Graduate Accountant"])
         self.assertEqual(config["candidate_targets"]["career_stage"], "fresher")
 
+    def test_related_titles_respect_cv_skills_punctuation_and_exclusions(self):
+        def post(slug, title):
+            return self.service.verify(
+                f"https://example.test/{slug}", "Example Employer", title, True, "Synthetic official evidence",
+                posted_at=(now_utc() - timedelta(hours=1)).isoformat(),
+            )["job_id"]
+
+        ai = post("ai", "Senior Software Engineer – Python & AI")
+        platform = post("platform", "AI Platform Engineer")
+        excluded = post("fwd", "Forward-Deployed AI Engineer")
+        unrelated = post("backend", "Software Engineer – Python")
+        self.service.save_profile({"targets": {"titles": ["Applied AI Engineer"], "exclude_titles": ["Forward Deployed"]}},
+                                  confirmed=True)
+        self.assertEqual([job["job_id"] for job in self.service.list_jobs()], [ai])
+        self.service.save_profile({"employment": {"skills": ["FastAPI", "RAG"]}}, confirmed=True)
+        shortlist = {job["job_id"]: job["title_match"] for job in self.service.list_jobs()}
+        self.assertEqual(shortlist, {ai: "suggested", platform: "suggested"})
+        self.assertNotIn(excluded, shortlist)
+        self.assertNotIn(unrelated, shortlist)
+        self.service.save_profile({"targets": {"related_titles": ["AI Platform Engineer"]}}, confirmed=True)
+        shortlist = self.service.list_jobs()
+        self.assertEqual([(job["job_id"], job["title_match"]) for job in shortlist], [(platform, "related")])
+        self.service.save_profile({"targets": {"related_titles": []}}, confirmed=True)
+        self.assertEqual(self.service.list_jobs(), [])
+
+    def test_suggested_titles_need_approval_for_preauthorized_applications(self):
+        self.profile(submission={"mode": "preauthorized", "allowed_hosts": ["example.test"]})
+        self.service.save_profile({"targets": {"titles": ["Applied AI Engineer"]}}, confirmed=True)
+        job = self.service.verify(
+            "https://example.test/job", "Example Employer", "AI Software Engineer",
+            True, "Synthetic original first publication.", posted_at=(now_utc() - timedelta(hours=1)).isoformat(),
+        )
+        with self.assertRaises(WorkflowError):
+            self.service.begin(job["job_id"], job["application_url"], "preauthorized")
+        self.service.save_profile({"targets": {"related_titles": ["AI Software Engineer"]}}, confirmed=True)
+        attempt = self.service.begin(job["job_id"], job["application_url"], "preauthorized")
+        self.assertEqual(attempt["job_id"], job["job_id"])
+
     def test_queued_excel_write_survives_worksheet_busy_and_restarts(self):
         job = self.verify_job()
         attempt = self.reserve(job)

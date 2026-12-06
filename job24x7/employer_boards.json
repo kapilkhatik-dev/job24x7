@@ -1,0 +1,82 @@
+[
+  {
+    "name": "Greenhouse / Nearform",
+    "adapter": "greenhouse",
+    "slug": "nearform",
+    "company": "Nearform",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Canonical",
+    "adapter": "greenhouse",
+    "slug": "canonical",
+    "company": "Canonical",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / GitLab",
+    "adapter": "greenhouse",
+    "slug": "gitlab",
+    "company": "GitLab",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Cloudflare",
+    "adapter": "greenhouse",
+    "slug": "cloudflare",
+    "company": "Cloudflare",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Scale AI",
+    "adapter": "greenhouse",
+    "slug": "scaleai",
+    "company": "Scale AI",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Rubrik",
+    "adapter": "greenhouse",
+    "slug": "rubrik",
+    "company": "Rubrik",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Grafana Labs",
+    "adapter": "greenhouse",
+    "slug": "grafanalabs",
+    "company": "Grafana Labs",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Glean",
+    "adapter": "greenhouse",
+    "slug": "gleanwork",
+    "company": "Glean",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Cresta",
+    "adapter": "greenhouse",
+    "slug": "cresta",
+    "company": "Cresta",
+    "platform": "greenhouse",
+    "include_content": false
+  },
+  {
+    "name": "Greenhouse / Databricks",
+    "adapter": "greenhouse",
+    "slug": "databricks",
+    "company": "Databricks",
+    "platform": "greenhouse",
+    "include_content": false
+  }
+]
