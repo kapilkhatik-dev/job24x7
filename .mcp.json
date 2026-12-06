@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "job24x7": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/launch_mcp.py"
+      ]
+    }
+  }
+}

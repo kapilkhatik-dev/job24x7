@@ -1,0 +1,14 @@
+{
+  "name": "job24x7-community",
+  "description": "Job discovery, application preparation, and tracking for job seekers.",
+  "owner": {
+    "name": "Job24x7 contributors"
+  },
+  "plugins": [
+    {
+      "name": "job24x7",
+      "description": "Find jobs, fill applications from a verified answer profile, and track confirmed submissions.",
+      "source": "./"
+    }
+  ]
+}

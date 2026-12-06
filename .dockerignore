@@ -1,0 +1,13 @@
+.git
+.venv
+**/__pycache__
+**/.tmp
+**/*.egg-info
+**/*.xlsx
+**/*.sqlite3*
+**/*.eml
+**/.env*
+**/profile.json
+**/settings.json
+**/data
+**/.job24x7

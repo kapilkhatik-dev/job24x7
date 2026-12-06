@@ -1,0 +1,4 @@
+interface:
+  display_name: "Job24x7"
+  short_description: "Find fresh jobs and track confirmed applications"
+  default_prompt: "Use $job24x7 to shortlist fresh roles for my profile."

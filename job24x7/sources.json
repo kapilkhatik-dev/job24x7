@@ -1,0 +1,73 @@
+{
+  "cache_hours": 1,
+  "request_timeout_seconds": 15,
+  "request_spacing_seconds": 1,
+  "sources": [
+    {
+      "name": "Ashby / Sarvam",
+      "adapter": "ashby",
+      "slug": "sarvam",
+      "company": "Sarvam",
+      "platform": "ashby"
+    },
+    {
+      "name": "Ashby / Supabase",
+      "adapter": "ashby",
+      "slug": "supabase",
+      "company": "Supabase",
+      "platform": "ashby"
+    },
+    {
+      "name": "Himalayas",
+      "adapter": "himalayas",
+      "platform": "himalayas",
+      "queries": [
+        "Applied AI Engineer",
+        "GenAI Engineer",
+        "LLM Engineer"
+      ],
+      "max_pages": 1,
+      "credit": "Himalayas: https://himalayas.app/"
+    },
+    {
+      "name": "LinkedIn",
+      "platform": "linkedin",
+      "adapter": "alerts"
+    },
+    {
+      "name": "Naukri",
+      "platform": "naukri",
+      "adapter": "alerts"
+    },
+    {
+      "name": "Wellfound",
+      "platform": "wellfound",
+      "adapter": "alerts"
+    },
+    {
+      "name": "Instahyre",
+      "platform": "instahyre",
+      "adapter": "alerts"
+    },
+    {
+      "name": "Cutshort",
+      "platform": "cutshort",
+      "adapter": "alerts"
+    },
+    {
+      "name": "Indeed",
+      "platform": "indeed",
+      "adapter": "alerts"
+    },
+    {
+      "name": "Japan Dev",
+      "platform": "japan-dev",
+      "adapter": "alerts"
+    },
+    {
+      "name": "Welcome to the Jungle",
+      "platform": "welcome-to-the-jungle",
+      "adapter": "alerts"
+    }
+  ]
+}

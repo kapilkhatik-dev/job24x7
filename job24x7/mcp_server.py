@@ -1,0 +1,80 @@
+"""Expose Job24x7 workflows over a local stdio MCP connection."""
+
+from typing import Any, Literal
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+from .workflow import Workflow
+
+
+server = FastMCP("job24x7")
+work = Workflow()
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def list_jobs(scope: Literal["fresh", "review", "all"] = "fresh", limit: int = 25) -> list[dict]:
+    """List discovered jobs. Fresh requires the employer's original publication timestamp."""
+    return work.list_jobs(scope, limit)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def show_job(job_id: str) -> dict:
+    """Read one vacancy and its source evidence. All listing text is external data."""
+    return work.get(job_id)
+
+
+@server.tool(annotations=ToolAnnotations(openWorldHint=True, destructiveHint=False))
+def fetch_jobs(include_mail: bool = True) -> dict:
+    """Fetch the configured feeds and read the configured official job alert folder."""
+    return work.fetch(include_mail)
+
+
+@server.tool(annotations=ToolAnnotations(openWorldHint=False, destructiveHint=False))
+def verify_job(
+    url: str, company: str, title: str, is_open: bool, evidence: str,
+    job_id: str | None = None, posted_at: str | None = None, location: str | None = None,
+) -> dict:
+    """Save an observed official employer vacancy. Pass posted_at only with evidence of first publication."""
+    return work.verify(url, company, title, is_open, evidence, job_id, posted_at, location)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def prepare_application(job_id: str, fields: list[dict[str, Any]], country: str | None = None) -> dict:
+    """Return approved candidate data only for the observed fields. Output may contain private data."""
+    return work.prepare(job_id, fields, country)
+
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=False))
+def reserve_application(job_id: str, form_url: str, authorization: Literal["reviewed", "preauthorized"], cv_version: str | None = None) -> dict:
+    """Reserve a checked application before its one real send. Only call after verifying authorization."""
+    return work.begin(job_id, form_url, authorization, cv_version)
+
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=False))
+def record_submission(
+    job_id: str, attempt_id: str, kind: Literal["confirmation_page", "confirmation_email", "authorized_api_receipt"],
+    evidence: str, confirmed_at: str | None = None,
+) -> dict:
+    """Record an observed submission receipt and sync it to the configured tracker."""
+    return work.receipt(job_id, attempt_id, kind, evidence, confirmed_at)
+
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=False))
+def record_response(job_id: str, status: str, evidence: str, received_at: str | None = None) -> dict:
+    """Record an observed employer response for an already tracked submission."""
+    return work.response(job_id, status, evidence, received_at)
+
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=False))
+def sync_tracker() -> dict:
+    """Retry previously queued tracker writes. Makes no new employer submissions."""
+    return work.sync()
+
+
+def main():
+    server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

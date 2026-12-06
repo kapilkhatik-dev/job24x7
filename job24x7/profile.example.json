@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "name": {
+    "first": null,
+    "last": null,
+    "preferred": null
+  },
+  "contact": {
+    "email": null,
+    "phone": null,
+    "city": null,
+    "country": null,
+    "utc_offset_hours": null,
+    "linkedin": null,
+    "github": null,
+    "portfolio": null
+  },
+  "documents": {
+    "resume": null,
+    "cover_letter": null
+  },
+  "targets": {
+    "titles": [
+      "Applied AI Engineer",
+      "GenAI Engineer",
+      "LLM Engineer"
+    ],
+    "exclude_titles": [
+      "Forward Deployed"
+    ],
+    "location_countries": [],
+    "freshness_hours": 24
+  },
+  "employment": {
+    "notice_days": null,
+    "start_date": null,
+    "experience_years": null,
+    "skills_years": {}
+  },
+  "preferences": {
+    "remote": null,
+    "hybrid": null,
+    "on_site": null,
+    "relocation": null
+  },
+  "work_authorization": {},
+  "compensation": {},
+  "submission": {
+    "mode": "review_each",
+    "allowed_hosts": []
+  },
+  "question_answers": {},
+  "job_answers": {}
+}
