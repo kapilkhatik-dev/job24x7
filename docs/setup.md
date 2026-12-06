@@ -5,8 +5,8 @@
 Run an isolated copy with uvx or install the CLI to your user account with pipx.
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.0" job24x7 demo
-pipx install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.0"
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1" job24x7 demo
+pipx install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1"
 job24x7 search --title "Data Analyst" --hours 168 --limit 15 --include-review
 ```
 
@@ -22,7 +22,7 @@ claude plugin marketplace update job24x7-community
 claude plugin update job24x7@job24x7-community
 ```
 
-For a legacy local runtime, use its Python to install the matching tag with `-m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.0"`. Alternatively, configure a standalone stdio MCP server pointing at the installed `job24x7-mcp` executable.
+For a legacy local runtime, use its Python to install the matching tag with `-m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1"`. Alternatively, configure a standalone stdio MCP server pointing at the installed `job24x7-mcp` executable.
 
 ## Private profile and tracker
 

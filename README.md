@@ -11,7 +11,7 @@ Find and rank jobs from public employer feeds, preview applications, and record 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git installed, run the offline demo. It uses fictional jobs in a temporary profile.
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.0" job24x7 demo
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1" job24x7 demo
 ```
 
 | Example shortlist | Posting age | Result |
@@ -25,7 +25,7 @@ See the [sample shortlist](demo/shortlist.md) and [sample Applications.xlsx](dem
 ## Search live without an agent
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.0" job24x7 search --title "Applied AI Engineer" --hours 168 --include-review
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.4.1" job24x7 search --title "Applied AI Engineer" --hours 168 --include-review
 ```
 
 The CLI fetches and ranks public listings, prints source health, and stores discoveries under `~/.job24x7`. It creates a local Excel tracker when no tracker is configured. Public discovery requires no mailbox credentials.

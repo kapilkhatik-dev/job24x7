@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "job24x7",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Find jobs, fill applications from a verified answer profile, and track confirmed submissions.",
   "license": "MIT",
   "repository": "https://github.com/kapilkhatik-dev/job24x7",

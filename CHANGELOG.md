@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1
+
+- Fixed a Windows CI assertion to compare resolved paths when the runner supplies a short path.
+
 ## v0.4.0
 
 - Added a one-command offline demo and an agent-free ranked search command.

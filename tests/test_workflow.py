@@ -202,7 +202,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIsNone(self.service.profile_status()["resume_path"])
         status = self.service.save_profile(proposed, confirmed=True)
         self.assertTrue(status["search_setup_complete"])
-        self.assertEqual(status["resume_path"], str(cv))
+        self.assertEqual(Path(status["resume_path"]), cv.resolve())
         self.assertEqual(status["search"]["levels"], ["entry", "junior"])
         self.assertEqual(status["skills"], ["Python"])
         self.assertEqual(self.service.profile()["contact"]["phone"], "555-0100")
