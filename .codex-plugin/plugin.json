@@ -1,6 +1,6 @@
 {
   "name": "job24x7",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Find jobs, fill applications from a verified answer profile, and track confirmed submissions.",
   "skills": "./skills/",
   "mcpServers": "./mcp.codex.json",

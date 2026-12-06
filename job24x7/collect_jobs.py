@@ -19,9 +19,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from .alerts import PLATFORMS, collect_alerts
 import xml.etree.ElementTree as ET
 import zipfile
+
+from .alerts import PLATFORMS, collect_alerts
+from .matching import match_listing, review_match, shortlist_match
+from .profile import posting_hours
 
 EXPORT_FIELDS = [
     "job_id", "company", "title", "location", "work_mode", "eligibility",
@@ -30,6 +33,7 @@ EXPORT_FIELDS = [
     "priority", "matched_skills", "relevance", "country_restrictions",
     "timezone_restrictions", "relocation", "visa_sponsorship", "source",
     "source_url", "published_date", "posted_at", "posted_basis", "platform", "last_checked", "notes",
+    "experience_level", "experience_fit", "minimum_relevant_years", "experience_reason",
     "relevance_reason", "source_credit",
 ]
 HUMAN_FIELDS = {"application_status", "followup_status", "date_applied", "followup_due", "notes"}
@@ -104,7 +108,8 @@ def is_fresh(record, hours=24, now=None):
     if not instant:
         return False
     now = now or now_utc()
-    return now - timedelta(hours=hours) < datetime.fromisoformat(instant) <= now
+    age_hours = (now - datetime.fromisoformat(instant)).total_seconds() / 3600
+    return 0 <= age_hours < hours
 
 
 def plain(value):
@@ -242,7 +247,7 @@ def classify(title, description, eligibility):
         reasons.append("Target engineering title")
         if family == "Applied AI" and ("Python" in matched or any(x in matched for x in ("RAG", "LLM", "LangGraph", "MCP"))):
             priority = "High"
-            reasons.append("Applied AI integration signals align with reported experience")
+            reasons.append("Applied AI integration signals in the listing")
         elif family == "Python/Backend" and "Python" in matched:
             priority = "High"
             reasons.append("Python/back-end match")
@@ -251,13 +256,13 @@ def classify(title, description, eligibility):
             reasons.append("Review actual stack and responsibility requirements")
         if family == "ML Engineering" or re.search(r"\b(training models from scratch|train models from scratch|research scientist|phd required|ph\.d\.? required)\b", combined, re.I):
             priority = "Review"
-            reasons.append("Check training/research depth; custom model training is not confirmed in candidate history")
+            reasons.append("Check the employer's training and research requirements")
         if "restricted" in eligibility.lower() or eligibility.startswith("Unknown"):
             priority = "Review"
             reasons.append("Location, authorization or timezone needs employer review")
         if re.search(r"\b(staff|principal|director|head of|engineering manager)\b", title, re.I):
             priority = "Review"
-            reasons.append("Seniority/management scope may exceed current confirmed role")
+            reasons.append("Check the seniority or management scope")
         if re.search(r"\b(junior|graduate|entry.level|lead)\b", title, re.I):
             priority = "Review"
             reasons.append("Junior/graduate or lead scope needs review against the candidate experience profile")
@@ -798,6 +803,10 @@ def collect(config, output_dir, offline=False, tracker_path=None, seed_jobs=None
     imported_after = import_manual_statuses(database, imported_rows)
     database.commit()
     rows = [json.loads(row[0]) for row in database.execute("SELECT payload FROM opportunities")]
+    targets = config.get("candidate_targets", {})
+    hours = posting_hours(targets.get("freshness_hours", config.get("freshness_hours")))
+    now = now_utc()
+    rows = [match_listing(record, targets) for record in rows]
     for record in rows:
         if record.get("_expiry_date") and record["_expiry_date"] < discovered_on:
             record["relevance"] = "Excluded"
@@ -806,12 +815,10 @@ def collect(config, output_dir, offline=False, tracker_path=None, seed_jobs=None
     rank = {"High": 0, "Medium": 1, "Review": 2, "Excluded": 3}
     rows.sort(key=lambda row: (rank.get(row.get("priority"), 9), row.get("company", ""), row.get("title", "")))
     export_records(output_dir, "all-discoveries", rows)
-    export_records(output_dir, "discovery", [row for row in rows if row["relevance"] == "Relevant"])
-    export_records(output_dir, "excluded", [row for row in rows if row["relevance"] == "Excluded"])
-    export_records(output_dir, "fresh", [row for row in rows if row["relevance"] == "Relevant"
-                                        and is_fresh(row, config.get("freshness_hours", 24))])
-    export_records(output_dir, "unverified", [row for row in rows if row["relevance"] != "Excluded"
-                                              and row.get("posted_basis") != "employer_first_published"])
+    export_records(output_dir, "discovery", [row for row in rows if row["relevance"] == "Relevant" and row["priority"] != "Excluded"])
+    export_records(output_dir, "excluded", [row for row in rows if row["priority"] == "Excluded"])
+    export_records(output_dir, "fresh", [row for row in rows if shortlist_match(row) and is_fresh(row, hours, now)])
+    export_records(output_dir, "unverified", [row for row in rows if review_match(row, is_fresh(row, hours, now))])
     summary = {"run_at": now_utc().isoformat(), "mode": "offline" if offline else "live/cache", "fetched_rows_this_run": total_items, "unique_seen_this_run": len(seen_ids), "total_stored": len(rows), "relevant": sum(row["relevance"] == "Relevant" for row in rows), "excluded": sum(row["relevance"] == "Excluded" for row in rows), "tracker_rows_imported": max(imported_before, imported_after), "reviewed_seed_rows": seeded, "sources": health, "limits": "Stored records are not individually revalidated as open. last_seen is last successful source observation, not proof of an active vacancy. Recheck the employer before applying."}
     (output_dir / "source-health.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     database.close()

@@ -22,6 +22,8 @@ def make_parser():
     targets.add_argument("--google-sheet", help="Explicit Google spreadsheet ID")
     init.add_argument("--tab", default="Applications")
     init.add_argument("--gid", type=int, default=0)
+    commands.add_parser("profile-status", help="Show which CV and search setup details are missing")
+    commands.add_parser("save-profile", help="Save only confirmed candidate details").add_argument("input", type=Path)
     commands.add_parser("collect", help="Fetch feeds and import alerts").add_argument("--no-mail", action="store_true")
     watch = commands.add_parser("watch", help="Keep fetching and retry queued tracker updates")
     watch.add_argument("--interval", type=int, default=1800, help="Seconds between cycles, at least 900")
@@ -29,6 +31,7 @@ def make_parser():
     listing = commands.add_parser("list", help="List discovered vacancies")
     listing.add_argument("--scope", choices=("fresh", "review", "all"), default="fresh")
     listing.add_argument("--limit", type=int, default=25)
+    listing.add_argument("--hours", type=int, help="Use a different posting window for this listing")
     commands.add_parser("show").add_argument("job_id")
     for name in ("verify", "prepare", "begin", "receipt", "response", "release"):
         command = commands.add_parser(name)
@@ -54,6 +57,13 @@ def main(argv=None):
                     raise WorkflowError("Use a spreadsheet ID and nonnegative numeric gid.")
                 target = {"kind": "google", "spreadsheet_id": args.google_sheet, "gid": args.gid}
             result = work.init(target)
+        elif args.command == "profile-status":
+            result = work.profile_status()
+        elif args.command == "save-profile":
+            payload = read_json(args.input)
+            if not isinstance(payload, dict):
+                raise WorkflowError("The command input must be a JSON object.")
+            result = work.save_profile(**payload)
         elif args.command == "collect":
             result = work.fetch(not args.no_mail)
         elif args.command == "watch":
@@ -68,7 +78,7 @@ def main(argv=None):
                         print_json({operation: f"Cycle failed ({type(error).__name__}); run {operation} for details."}, sys.stderr)
                 time.sleep(args.interval)
         elif args.command == "list":
-            result = work.list_jobs(args.scope, args.limit)
+            result = work.list_jobs(args.scope, args.limit, args.hours)
         elif args.command == "show":
             result = work.get(args.job_id)
         elif args.command == "sync":

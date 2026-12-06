@@ -20,21 +20,19 @@
     "cover_letter": null
   },
   "targets": {
-    "titles": [
-      "Applied AI Engineer",
-      "GenAI Engineer",
-      "LLM Engineer"
-    ],
-    "exclude_titles": [
-      "Forward Deployed"
-    ],
+    "titles": [],
+    "exclude_titles": [],
     "location_countries": [],
-    "freshness_hours": 24
+    "freshness_hours": null,
+    "career_stage": null,
+    "levels": [],
+    "relevant_experience_years": null
   },
   "employment": {
     "notice_days": null,
     "start_date": null,
     "experience_years": null,
+    "skills": [],
     "skills_years": {}
   },
   "preferences": {

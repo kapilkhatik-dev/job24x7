@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -9,6 +10,103 @@ from urllib.parse import urlsplit
 
 class WorkflowError(ValueError):
     pass
+
+
+CAREER_LEVELS = {
+    "fresher": ("entry", "junior"),
+    "early_career": ("entry", "junior", "mid"),
+    "experienced": ("mid", "senior"),
+    "career_switcher": ("entry", "junior"),
+}
+JOB_LEVELS = {"internship", "entry", "junior", "mid", "senior", "lead"}
+PROFILE_FIELDS = {
+    "name": {"first", "last", "preferred"},
+    "contact": {"email", "phone", "city", "country", "utc_offset_hours", "linkedin", "github", "portfolio"},
+    "documents": {"resume", "cover_letter"},
+    "employment": {"notice_days", "start_date", "experience_years", "skills", "skills_years"},
+    "targets": {"titles", "exclude_titles", "location_countries", "freshness_hours",
+                "career_stage", "levels", "relevant_experience_years"},
+    "preferences": {"remote", "hybrid", "on_site", "relocation"},
+}
+DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".rtf"}
+
+
+def posting_hours(saved=None, override=None):
+    hours = override if override is not None else saved
+    if hours is None:
+        return 24
+    if type(hours) is not int or hours < 1:
+        raise WorkflowError("Use a positive whole number of hours for the posting window.")
+    return hours
+
+
+def experience_years(value):
+    return type(value) in (int, float) and 0 <= value <= 100 and math.isfinite(value)
+
+
+def document_path(value, home):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    candidate = Path(value).expanduser()
+    candidate = candidate if candidate.is_absolute() else home / candidate
+    if candidate.suffix.casefold() not in DOCUMENT_EXTENSIONS or not candidate.is_file():
+        return None
+    return candidate.resolve()
+
+
+def merge_candidate_profile(profile, patch, home):
+    """Merge only reviewed profile fields without rewriting tracker or submission policy."""
+    if not isinstance(patch, dict) or not patch:
+        raise WorkflowError("Provide the confirmed candidate profile fields to save.")
+    updated = dict(profile)
+    for section, fields in patch.items():
+        if section not in PROFILE_FIELDS or not isinstance(fields, dict) or fields.keys() - PROFILE_FIELDS[section]:
+            raise WorkflowError("Only supported candidate profile fields can be updated during setup.")
+        values = {**updated.get(section, {})}
+        for field, value in fields.items():
+            if value is not None:
+                if section == "documents":
+                    path = document_path(value, home)
+                    if path is None:
+                        raise WorkflowError("Use an accessible PDF, Word, plain-text, or RTF file for the selected document.")
+                    value = str(path)
+                elif field == "freshness_hours":
+                    value = posting_hours(value)
+                elif field == "career_stage":
+                    if not isinstance(value, str) or value not in CAREER_LEVELS:
+                        raise WorkflowError("Choose fresher, early_career, experienced, or career_switcher.")
+                elif field in {"experience_years", "relevant_experience_years"}:
+                    if not experience_years(value):
+                        raise WorkflowError("Specify confirmed years of experience as a nonnegative number.")
+                elif field in {"levels", "skills", "titles", "exclude_titles", "location_countries"}:
+                    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+                        raise WorkflowError(f"{field} must be a list of nonempty strings.")
+                    value = list(dict.fromkeys(item.strip() for item in value))
+                    if field == "levels" and set(value) - JOB_LEVELS:
+                        raise WorkflowError("Use internship, entry, junior, mid, senior, or lead as job levels.")
+                elif field == "skills_years":
+                    if not isinstance(value, dict) or not all(
+                        isinstance(key, str) and key.strip() and experience_years(years)
+                        for key, years in value.items()
+                    ):
+                        raise WorkflowError("Provide only confirmed years for each skill.")
+                    value = {**(values.get(field) or {}), **value}
+                elif field == "utc_offset_hours":
+                    if type(value) not in (int, float) or not -12 <= value <= 14:
+                        raise WorkflowError("Use a numeric UTC offset from -12 to 14 hours.")
+                elif field == "notice_days":
+                    if type(value) is not int or value < 0:
+                        raise WorkflowError("Provide the confirmed notice period in days.")
+                elif section == "preferences":
+                    if type(value) is not bool:
+                        raise WorkflowError("Work and relocation preferences must be Boolean.")
+                elif not isinstance(value, str) or not value.strip():
+                    raise WorkflowError(f"{field} must be confirmed text.")
+                else:
+                    value = value.strip()
+            values[field] = value
+        updated[section] = values
+    return updated
 
 
 # Only stable facts belong here. The CLI provides exact-label overrides for other prompts.
@@ -123,12 +221,11 @@ def validate_answer(value, field, home):
         except ValueError:
             return None
     if kind == "file":
-        candidate = Path(text).expanduser()
-        candidate = candidate if candidate.is_absolute() else home / candidate
-        if candidate.suffix.casefold() not in {".pdf", ".docx", ".doc", ".txt", ".rtf"} or not candidate.is_file():
+        candidate = document_path(text, home)
+        if candidate is None:
             return None
         with candidate.open("rb") as stream:
-            return {"path": str(candidate.resolve()), "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+            return {"path": str(candidate), "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
     return None
 
 

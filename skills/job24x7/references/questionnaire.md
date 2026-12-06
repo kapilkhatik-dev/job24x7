@@ -1,21 +1,40 @@
-# Candidate questionnaire
+# CV setup and career matching
 
-Run `job24x7 init` once and open the private `profile.json` it reports. Fill in values you authorize the agent to use. Leave uncertain values as `null` and use country codes such as `DE`, `GB`, or `IN` for jurisdiction-specific answers.
+## First use
 
-| Question | Profile field |
-|---|---|
-| What name, email, phone, city, and country should employers see? Optionally enter your UTC offset for filtering. | `name`, `contact` |
-| Which LinkedIn, GitHub, and portfolio links may we share? | `contact.linkedin`, `contact.github`, `contact.portfolio` |
-| Which existing CV and optional cover letter may we upload? | `documents.resume`, `documents.cover_letter` |
-| What roles, locations, and posting age should we look for? Which titles should we skip? | `targets` |
-| What is your notice period, earliest start date, total experience, and experience by skill? | `employment` |
-| Which work arrangements and relocation options do you accept? | `preferences` |
-| Where can you work today, and where do you need sponsorship now or in the future? | `work_authorization`, plus exact question answers when the time frame matters |
-| What salary answer should we give for this market or role? Include currency, period, and whether it is negotiable. | `compensation` or a job-specific override |
-| What achievements, project examples, motivation, and travel availability should we reuse? | `question_answers` or `job_answers` |
-| Which official ATS hosts may the agent submit to under standing permission? | `submission` |
+1. Call `profile_status`. If the private profile is uninitialized, run `job24x7 init` or use the tracker option the candidate already supplied. If there is no accessible CV, ask for an attachment or a local path. Use the CV already provided in the conversation or saved in the profile when available. If the candidate explicitly wants to search without a CV, use the preferences they give and leave unsupported facts blank.
+2. Read the CV with the host's available file tools. Draft the fields the CV explicitly supports, such as name, contact details, location, links, skills, work history, and role-related experience. Use the existing CV file for the upload path. If an attachment is temporary, ask for a durable private path or permission to keep a private copy. Keep setup data out of the public checkout.
+3. Identify the appropriate career stage **for the target role**. Use the table below to propose related role title phrases and levels. Base the assessment on duties, employment dates, and scope. Use education, projects, volunteering, internships, and freelance work as relevant evidence. Count paid or professional experience at its actual scope. Keep concurrent positions from double-counting elapsed time. Treat date estimates and unclear responsibilities as uncertain.
+4. Ask only for what is missing or ambiguous for the requested work. For a new search, confirm a posting window, target roles, and any location or work-mode requirements the candidate has not given. Offer the last 24 hours, 3 days, 7 days, or 30 days, or let them specify a custom rolling window. Save application-only questions such as notice period, salary, or sponsorship for when they are needed. Use values the candidate already gave.
+5. Show one compact summary with the extracted facts, proposed career stage and search, and any estimated experience. After the candidate confirms it, call `save_candidate_profile` with `confirmed=true` and a `patch` of the reviewed fields. A CLI-only host can use `job24x7 save-profile <private-patch.json>` with a JSON object containing `confirmed` and `patch`. Merge additions into the existing profile. Ask for a new CV only if the candidate wants to change it or the saved file is unavailable.
 
-Typed examples using fictional data
+| Candidate background for the chosen target | Career stage | Suggested search levels |
+|---|---|---|
+| Student, new graduate, or candidate entering professional work | `fresher` | Entry, trainee, graduate, and junior. Include internships or apprenticeships if the candidate wants them. |
+| Some relevant professional work, with junior or growing mid-level scope | `early_career` | Junior and appropriate mid-level roles, checking any minimum required years. |
+| Substantial recent work in the target area | `experienced` | Mid-level and senior roles supported by the CV. Include lead or staff roles when the CV and candidate preference support that scope. |
+| Experienced in another area and moving into a new field | `career_switcher` | Entry or junior roles in the new field. Include higher levels when the candidate confirms relevant transferable experience. |
+
+Never assume a graduate is a fresher if the CV shows relevant professional work. A gap or graduation date does not establish skill level. A senior title in another field does not establish seniority for the new target. Suggest separate searches when the candidate wants both their established field and a new career track.
+
+### Profile fields
+
+- `name`, `contact`, `documents.resume`, and `employment.skills` hold explicit CV facts. `employment.experience_years` is confirmed total professional experience. `employment.skills_years` requires evidence for each number.
+- `targets.titles`, `targets.exclude_titles`, and `targets.location_countries` hold approved search choices. Use two-letter country codes, such as `DE`, `GB`, or `IN`.
+- `targets.career_stage` supplies default levels. Set `targets.levels` only when overriding them. Valid levels are `internship`, `entry`, `junior`, `mid`, `senior`, and `lead`. `targets.relevant_experience_years` is the confirmed time relevant to those role targets. Use 0 when the candidate confirms no relevant professional experience.
+- `targets.freshness_hours` saves the recurring window as a positive number of hours. For example, 7 days is 168 hours. Use `list_jobs(hours=168)` to change one search without saving it.
+
+## Search and review results
+
+1. Use the candidate's target titles or close title variants supported by their skills. Check actual employer duties, required skills, work location, opening status, and minimum experience before including a role. A job title alone can identify a likely level. Treat unspecified or conflicting levels as uncertain until the employer supplies enough detail.
+2. Use `list_jobs(scope="review")` to inspect plausible roles that still need posting-date or experience evidence. On the official employer page, call `verify_job` with `level` and `minimum_relevant_years` only when stated or clearly supported. Use the lower bound of an explicit required range. Leave preferred years, unrelated skill-specific years, and guessed levels out of the minimum field. Record `posted_at` only from evidence of original publication, with a timezone.
+3. Run `list_jobs(scope="fresh")` again with the chosen window and shortlist dated, level-matched roles. Keep plausible postings with missing evidence available for review and be clear about what's missing. If the search yields too few matches, ask whether to widen the posting window, related titles, or job levels before changing the candidate's preferences.
+
+## Application details as needed
+
+Use CV facts to draft answers about relevant work, projects, education, and skills. Ask the candidate for required information that the CV and saved profile do not establish, such as work authorization, sponsorship, salary, start date, or notice period. Save confirmed reusable answers in the private profile. Leave optional unknowns blank and review newly drafted answers before sending.
+
+Typed examples for the private profile
 
 ```json
 {
@@ -26,15 +45,14 @@ Typed examples using fictional data
     "DE": {"answer": "EUR 85,000 gross annually, negotiable"}
   },
   "question_answers": {
-    "Can you attend quarterly company offsites?": {"value": true, "confirmed": true},
-    "Are you available to work weekends?": {"value": "No", "confirmed": true}
+    "Can you attend quarterly company offsites?": {"value": true, "confirmed": true}
   },
   "job_answers": {
     "job_example": {
-      "Why do you want to work here?": {"value": "Your team builds the customer-facing search product I want to work on.", "confirmed": true}
+      "Why do you want to work here?": {"value": "I'd like to work on your customer-facing search product.", "confirmed": true}
     }
   }
 }
 ```
 
-Merge these keys into the generated template. For selectable fields, use the exact displayed option when a typed answer is incompatible. The job override takes precedence over the reusable answer. For standing authorization, set `submission.mode` to `preauthorized` and add exact official browser hostnames to `submission.allowed_hosts`. The default is `review_each`. Leave consent, signatures, demographic data, passwords, CAPTCHA, and sign-in codes out of this profile. Relative document paths are resolved from the private directory.
+Use exact selectable options and job-specific overrides where needed. The default submission mode is `review_each`. Standing authorization requires the candidate's express choice of `preauthorized` and exact form hostnames in `submission.allowed_hosts`. Leave passwords, CAPTCHA, and sign-in codes out of the profile.

@@ -178,6 +178,109 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(WorkflowError):
             self.service.begin(alias["job_id"], LINKS["ashby"] + "/application", "reviewed")
 
+    def test_cv_setup_saves_confirmed_fields_without_replacing_existing_data(self):
+        cv = self.home / "candidate.txt"
+        cv.write_text("Synthetic candidate. Python and portfolio projects.", encoding="utf-8")
+        self.profile(contact={"phone": "555-0100"}, question_answers={
+            "Availability?": {"value": "Monday", "confirmed": True}
+        })
+        status = self.service.profile_status()
+        self.assertFalse(status["search_setup_complete"])
+        self.assertIn("documents.resume", status["missing_setup_fields"])
+        self.assertIn("targets.freshness_hours", status["missing_setup_fields"])
+        self.assertIn("contact.phone", status["known_fields"])
+        self.assertNotIn("555-0100", json.dumps(status))
+        proposed = {
+            "documents": {"resume": cv.name},
+            "name": {"first": "Avery"},
+            "employment": {"skills": ["Python"]},
+            "targets": {"career_stage": "fresher", "titles": ["Software Engineer"], "freshness_hours": 168,
+                        "relevant_experience_years": 0},
+        }
+        with self.assertRaises(WorkflowError):
+            self.service.save_profile(proposed, confirmed=False)
+        self.assertIsNone(self.service.profile_status()["resume_path"])
+        status = self.service.save_profile(proposed, confirmed=True)
+        self.assertTrue(status["search_setup_complete"])
+        self.assertEqual(status["resume_path"], str(cv))
+        self.assertEqual(status["search"]["levels"], ["entry", "junior"])
+        self.assertEqual(status["skills"], ["Python"])
+        self.assertEqual(self.service.profile()["contact"]["phone"], "555-0100")
+        self.assertTrue(self.service.profile()["question_answers"]["Availability?"]["confirmed"])
+        self.assertTrue((self.home / "Applications.xlsx").is_file())
+        for invalid in (
+            {"targets": {"freshness_hours": 0}},
+            {"targets": {"relevant_experience_years": -1}},
+            {"targets": {"levels": ["expert"]}},
+            {"documents": {"resume": "missing.pdf"}},
+            {"submission": {"mode": "preauthorized"}},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(WorkflowError):
+                self.service.save_profile(invalid, confirmed=True)
+        self.assertEqual(self.service.profile_status()["effective_posting_hours"], 168)
+
+    def test_posting_window_override_preserves_saved_choice_and_evidence(self):
+        now = now_utc()
+        self.service.save_profile({"targets": {"freshness_hours": 24}}, confirmed=True)
+        old = self.verify_job((now - timedelta(days=3)).isoformat())
+        undated = self.service.verify(
+            "https://example.test/another-job", "Synthetic Employer", "Applied AI Engineer",
+            True, "Employer page has no publication time.",
+        )
+        self.assertEqual(self.service.list_jobs(), [])
+        self.assertEqual([job["job_id"] for job in self.service.list_jobs(hours=168)], [old["job_id"]])
+        self.assertEqual([job["job_id"] for job in self.service.list_jobs("review")], [undated["job_id"]])
+        self.assertEqual(self.service.list_jobs(), [])
+        self.assertEqual(self.service.profile_status()["effective_posting_hours"], 24)
+        with self.assertRaises(WorkflowError):
+            self.service.list_jobs(hours=-7)
+
+    def test_experience_filter_reuses_saved_jobs_after_a_search_change(self):
+        def job(slug, title, **evidence):
+            return self.service.verify(
+                f"https://example.test/{slug}", "Synthetic Employer", title, True, "Official test evidence",
+                posted_at=(now_utc() - timedelta(hours=1)).isoformat(), **evidence,
+            )["job_id"]
+
+        senior = job("senior", "Senior Software Engineer", minimum_relevant_years=4)
+        junior = job("junior", "Junior Software Engineer")
+        entry = job("entry", "Graduate Software Engineer")
+        internship = job("internship", "Software Engineer Intern")
+        unclear = job("unclear", "Software Engineer")
+        mismatch = job("minimum", "Junior Software Engineer", minimum_relevant_years=2)
+        self.service.save_profile({"targets": {
+            "titles": ["Software Engineer"], "career_stage": "fresher", "relevant_experience_years": 0,
+        }}, confirmed=True)
+        self.assertEqual({row["job_id"] for row in self.service.list_jobs()}, {junior, entry})
+        self.assertEqual([row["job_id"] for row in self.service.list_jobs("review")], [unclear])
+        self.assertNotIn(mismatch, {row["job_id"] for row in self.service.list_jobs("review")})
+
+        self.service.save_profile({"targets": {"levels": ["internship", "entry", "junior"]}}, confirmed=True)
+        self.assertIn(internship, {row["job_id"] for row in self.service.list_jobs()})
+
+        self.service.save_profile({"targets": {
+            "career_stage": "experienced", "levels": [], "relevant_experience_years": 5,
+        }}, confirmed=True)
+        self.assertEqual([row["job_id"] for row in self.service.list_jobs()], [senior])
+        self.service.verify("https://example.test/unclear", "Synthetic Employer", "Software Engineer",
+                            True, "Official posting identifies it as mid-level.", level="mid")
+        self.assertEqual({row["job_id"] for row in self.service.list_jobs()}, {senior, unclear})
+
+        self.service.save_profile({"employment": {"experience_years": 12}, "targets": {
+            "career_stage": "career_switcher", "relevant_experience_years": 0,
+        }}, confirmed=True)
+        self.assertEqual({row["job_id"] for row in self.service.list_jobs()}, {junior, entry})
+
+    def test_collection_uses_the_candidate_role_queries(self):
+        self.service.save_profile({"targets": {"titles": ["Graduate Accountant"], "career_stage": "fresher"}},
+                                  confirmed=True)
+        with patch("job24x7.workflow.collect", return_value={}) as fetch:
+            self.service.fetch(include_mail=False)
+        config = fetch.call_args.args[0]
+        source = next(source for source in config["sources"] if source["adapter"] == "himalayas")
+        self.assertEqual(source["queries"], ["Graduate Accountant"])
+        self.assertEqual(config["candidate_targets"]["career_stage"], "fresher")
+
     def test_queued_excel_write_survives_worksheet_busy_and_restarts(self):
         job = self.verify_job()
         attempt = self.reserve(job)

@@ -1,6 +1,6 @@
 # Job24x7
 
-Collect job listings, prefill applications from a private candidate questionnaire, and update the tracker when a submission or employer response is confirmed. The same skill works with Codex and Claude Code.
+Start from your CV, find jobs that fit your experience and posting window, prepare applications, and update a tracker after confirmation. Job24x7 works with Codex and Claude Code.
 
 ## Install from GitHub
 
@@ -18,7 +18,7 @@ On Windows PowerShell
 $jobRuntime = Join-Path $env:USERPROFILE '.job24x7\runtime'
 python -m venv $jobRuntime
 $jobPython = Join-Path $jobRuntime 'Scripts\python.exe'
-& $jobPython -m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.1.0"
+& $jobPython -m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.2.0"
 & $jobPython -m job24x7.cli init
 ```
 
@@ -27,7 +27,7 @@ On macOS or Linux
 ```sh
 job_runtime="$HOME/.job24x7/runtime"
 python -m venv "$job_runtime"
-"$job_runtime/bin/python" -m pip install 'job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.1.0'
+"$job_runtime/bin/python" -m pip install 'job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.2.0'
 "$job_runtime/bin/python" -m job24x7.cli init
 ```
 
@@ -57,6 +57,30 @@ Start a new Claude Code session and invoke `/job24x7:job24x7`. The equivalent co
 
 Ask the skill to run the Job24x7 `list_jobs` tool with scope `all`. A new profile returns an empty list and has an `Applications.xlsx` workbook. This check needs no email access, Google credentials, or employer submission. For a live discovery check, run `fetch_jobs` with `include_mail=false` and view the jobs that still need freshness verification.
 
+## First use
+
+Start a new local session with `$job24x7` in Codex or `/job24x7:job24x7` in Claude Code.
+
+> Use Job24x7 to set up my search from my attached CV. Ask only for missing details, suggest roles that fit my experience, and search the last 7 days after I confirm the profile.
+
+Job24x7 asks for a CV when one is missing and drafts the private profile from the facts it can verify in that file. It proposes search titles and a career stage based on the work shown. A fresher gets entry-level, trainee, graduate, or junior searches. An experienced candidate gets levels supported by their relevant work. A career switcher can use a different level for their new field. You confirm the summary before saving. For application answers, the agent uses confirmed CV and profile facts and asks for required information they do not cover.
+
+Choose the last 24 hours, 3 days, 7 days, 30 days, or a custom rolling window. Without a saved choice, the runtime uses 24 hours. Say “use the last 7 days for this search” for a one-off change, or “make 7 days my default” to save it. In the CLI, `job24x7 list --scope fresh --hours 168` changes only that listing command. [CV setup and experience matching](skills/job24x7/references/questionnaire.md)
+
+### Upgrade an existing installation
+
+Upgrade the Python runtime using the new tag in step 1. Refresh the agent's marketplace and update Job24x7, then start a new session.
+
+```sh
+codex plugin marketplace upgrade job24x7-community
+codex plugin add job24x7@job24x7-community
+
+claude plugin marketplace update job24x7-community
+claude plugin update job24x7@job24x7-community
+```
+
+Job24x7 reuses your existing CV path, private answers, and tracker. It asks for any newly needed search choices at the next setup.
+
 ## Develop from a checkout
 
 From the repository root, use Python 3.11 or newer.
@@ -69,7 +93,7 @@ python -m venv .venv
 .\.venv\Scripts\job24x7 list --scope review
 ```
 
-On Linux or macOS, the equivalent commands are under `.venv/bin/`. The runtime directory defaults to `~/.job24x7`. The optional `JOB24X7_HOME` environment variable selects a different private profile. Fill in [the questionnaire](skills/job24x7/references/questionnaire.md) in that directory. If you already initialized a project-local profile, set `JOB24X7_HOME` to its absolute `.job24x7` path before starting the agent or worker. It starts with Applied AI title filters and excludes Forward Deployed roles. Adjust those preferences, locations, and company boards for your search.
+On Linux or macOS, the equivalent commands are under `.venv/bin/`. The runtime directory defaults to `~/.job24x7`. The optional `JOB24X7_HOME` environment variable selects a different private profile. Fill in [the questionnaire](skills/job24x7/references/questionnaire.md) in that directory. If you already initialized a project-local profile, set `JOB24X7_HOME` to its absolute `.job24x7` path before starting the agent or worker. Set role titles, target levels, locations, and the posting window during CV setup.
 
 ## Sources and freshness
 
@@ -86,9 +110,9 @@ On Linux or macOS, the equivalent commands are under `.venv/bin/`. The runtime d
 | Japan Dev | Official alert email or job link import |
 | Welcome to the Jungle | Official alert email or job link import |
 
-Edit `sources.json` under your private home to add Ashby employer slugs, Himalayas queries, or supported optional ATS adapters. The two example Ashby boards illustrate configuration. Where a platform delivers job alerts, route them to a dedicated mail folder and set `JOB24X7_IMAP_HOST`, `JOB24X7_IMAP_USER`, `JOB24X7_IMAP_PASSWORD`, and `JOB24X7_IMAP_FOLDER` in the worker's secret environment. Use a dedicated mailbox or app credential if the provider supports it. The worker opens the configured folder read-only over TLS and inspects up to 30 recent messages per cycle. You can also place an exported `.eml` or a JSON array of `{"url":"https://…","title":"…"}` entries in `inbox/`. The alert adapter recognizes exact job links. Tracking-only redirects and unsupported link formats can be imported by opening them in the candidate's browser and supplying the resolved job URL.
+Edit `sources.json` under your private home to add Ashby employer slugs or optional ATS adapters. Himalayas uses your saved target titles as keyword queries. To keep custom queries on that source, set `candidate_queries` to `false`. The two example Ashby boards illustrate configuration. Where a platform delivers job alerts, route them to a dedicated mail folder and set `JOB24X7_IMAP_HOST`, `JOB24X7_IMAP_USER`, `JOB24X7_IMAP_PASSWORD`, and `JOB24X7_IMAP_FOLDER` in the worker's secret environment. Use a dedicated mailbox or app credential if the provider supports it. The worker opens the configured folder read-only over TLS and inspects up to 30 recent messages per cycle. You can also place an exported `.eml` or a JSON array of `{"url":"https://…","title":"…"}` entries in `inbox/`. The alert adapter recognizes exact job links. Tracking-only redirects and unsupported link formats can be imported by opening them in the candidate's browser and supplying the resolved job URL.
 
-The `fresh` queue uses original employer publication times within the configured window, 24 hours by default. Feed refresh times, Ashby republish times, and inbox arrival times go to review until corroborated. Verify availability and posting time on the employer site. The results and collection health are in the private `discovery/` directory. [Ashby Posting API](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Himalayas Jobs API](https://himalayas.app/api)
+The shortlist requires original employer publication within your selected window and uses your confirmed career stage or levels. When an employer states a relevant minimum, Job24x7 checks it against your confirmed relevant experience. Jobs with uncertain dates or levels can be reviewed against the employer page. A wider window can include older jobs the sources returned. The configured feeds and saved alerts determine coverage. Feed refresh times, Ashby republish times, and inbox arrival times are insufficient to establish original publication. The results and collection health are in the private `discovery/` directory. [Ashby Posting API](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Himalayas Jobs API](https://himalayas.app/api)
 
 ## Apply and track
 

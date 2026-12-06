@@ -8,14 +8,31 @@ from mcp.types import ToolAnnotations
 from .workflow import Workflow
 
 
+JobLevel = Literal["internship", "entry", "junior", "mid", "senior", "lead"]
+
+
 server = FastMCP("job24x7")
 work = Workflow()
 
 
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def profile_status() -> dict[str, Any]:
+    """Check missing setup fields and the saved CV path without returning contact values."""
+    return work.profile_status()
+
+
+@server.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
+def save_candidate_profile(patch: dict[str, Any], confirmed: bool) -> dict[str, Any]:
+    """Save only CV facts and search choices the candidate has confirmed."""
+    return work.save_profile(patch, confirmed)
+
+
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-def list_jobs(scope: Literal["fresh", "review", "all"] = "fresh", limit: int = 25) -> list[dict]:
-    """List discovered jobs. Fresh requires the employer's original publication timestamp."""
-    return work.list_jobs(scope, limit)
+def list_jobs(
+    scope: Literal["fresh", "review", "all"] = "fresh", limit: int = 25, hours: int | None = None,
+) -> list[dict]:
+    """List discovered jobs by the candidate's levels and saved or per-search posting window."""
+    return work.list_jobs(scope, limit, hours)
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -34,9 +51,10 @@ def fetch_jobs(include_mail: bool = True) -> dict:
 def verify_job(
     url: str, company: str, title: str, is_open: bool, evidence: str,
     job_id: str | None = None, posted_at: str | None = None, location: str | None = None,
+    level: JobLevel | None = None, minimum_relevant_years: float | None = None,
 ) -> dict:
-    """Save an observed official employer vacancy. Pass posted_at only with evidence of first publication."""
-    return work.verify(url, company, title, is_open, evidence, job_id, posted_at, location)
+    """Save official vacancy evidence. Provide the date, level, and minimum years only when clear."""
+    return work.verify(url, company, title, is_open, evidence, job_id, posted_at, location, level, minimum_relevant_years)
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
