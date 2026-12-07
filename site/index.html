@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Job24x7 | Open-source job search and application tracker</title>
+  <meta name="description" content="Find recent jobs on public employer boards, match job duties with your CV in Codex or Claude Code, and track confirmed applications with Job24x7.">
+  <link rel="canonical" href="https://kapilkhatik-dev.github.io/job24x7/">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Job24x7</h1>
+      <p class="summary">Open-source job search and application tracking for Codex, Claude Code, and the Python CLI.</p>
+      <p>Find recently posted roles, compare the work with your CV, and keep a record of confirmed applications in Excel or Google Sheets.</p>
+      <nav aria-label="Project links">
+        <a class="primary" href="https://github.com/kapilkhatik-dev/job24x7">View the GitHub repository</a>
+        <a href="https://github.com/kapilkhatik-dev/job24x7#see-it-in-action">Watch the Codex demo</a>
+      </nav>
+    </header>
+
+    <section aria-labelledby="quick-start">
+      <h2 id="quick-start">Try the offline demo</h2>
+      <p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> and Git installed, run this command. It uses fictional listings and a temporary profile.</p>
+      <pre><code>uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.6.0" job24x7 demo</code></pre>
+      <p><a href="https://github.com/kapilkhatik-dev/job24x7#use-it-in-codex-or-claude-code">Install the Codex or Claude Code skill</a></p>
+    </section>
+
+    <section aria-labelledby="workflow">
+      <h2 id="workflow">How it works</h2>
+      <ol>
+        <li>Choose your target roles and how recently they should have been posted.</li>
+        <li>Check the shortlist for original posting dates, eligibility, and evidence that the role fits. Codex or Claude Code can compare job duties with your confirmed CV experience when titles differ.</li>
+        <li>Review an application before approving it. Job24x7 records the submission once there is employer confirmation.</li>
+      </ol>
+      <p>Search coverage depends on the available employer feeds and original posting dates. <a href="https://github.com/kapilkhatik-dev/job24x7/blob/main/docs/sources.md">Read about the sources and date rules</a>.</p>
+    </section>
+  </main>
+  <footer>
+    <a href="https://github.com/kapilkhatik-dev/job24x7/releases">Releases</a>
+    <a href="https://github.com/kapilkhatik-dev/job24x7/issues">Support and feedback</a>
+    <a href="https://github.com/kapilkhatik-dev/job24x7/blob/main/LICENSE">MIT license</a>
+  </footer>
+</body>
+</html>
