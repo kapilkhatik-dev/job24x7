@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "job24x7"
-version = "0.5.0"
+version = "0.6.0"
 description = "Portable job discovery, application preparation, and receipt-backed tracking"
 readme = "README.md"
 requires-python = ">=3.11"

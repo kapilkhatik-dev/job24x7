@@ -17,7 +17,7 @@ The demo uses a sample CV and live public employer listings. The 24-hour shortli
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git installed, run the offline demo. It uses fictional jobs in a temporary profile.
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.5.0" job24x7 demo
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.6.0" job24x7 demo
 ```
 
 | Example shortlist | Posting age | Result |
@@ -31,7 +31,7 @@ See the [sample shortlist](demo/shortlist.md) and [sample Applications.xlsx](dem
 ## Search live without an agent
 
 ```sh
-uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.5.0" job24x7 search --title "Applied AI Engineer" --hours 168 --include-review
+uvx --from "git+https://github.com/kapilkhatik-dev/job24x7.git@v0.6.0" job24x7 search --title "Applied AI Engineer" --hours 168 --include-review
 ```
 
 The CLI fetches and ranks public listings, prints source health, and stores discoveries under `~/.job24x7`. It creates a local Excel tracker when no tracker is configured. Public discovery requires no mailbox credentials.
@@ -54,7 +54,7 @@ claude plugin marketplace add kapilkhatik-dev/job24x7
 claude plugin install job24x7@job24x7-community
 ```
 
-In a new session, invoke `$job24x7` in Codex or `/job24x7:job24x7` in Claude Code. Attach your CV to draft a private profile. Choose your posting window and confirm the roles and related titles before saving.
+In a new session, invoke `$job24x7` in Codex or `/job24x7:job24x7` in Claude Code. Attach your CV to draft a private profile. Choose your posting window and confirm the roles and related titles before saving. Codex or Claude can suggest roles with different titles by comparing job duties with your confirmed CV experience. Job24x7 checks eligibility and posting age before shortlisting.
 
 ## Coverage and safety
 
