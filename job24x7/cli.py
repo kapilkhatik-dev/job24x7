@@ -13,6 +13,7 @@ from .approval import approve, keygen
 from .collect_jobs import normalize, now_utc
 from .google_tracker import TrackerError
 from .profile import WorkflowError, read_json
+from .semantic import DEFAULT_BATCH_SIZE
 from .workflow import Workflow
 
 
@@ -49,6 +50,14 @@ def make_parser():
     listing.add_argument("--hours", type=int, help="Use a different posting window for this listing")
     listing.add_argument("--eligibility", choices=("eligible", "ineligible", "unknown"),
                          help="Filter eligibility. Use --scope all to inspect exclusions.")
+    semantic = commands.add_parser("semantic-candidates", help="Prepare job and CV evidence for a host agent")
+    semantic.add_argument("--hours", type=int, help="Rolling posting window in hours")
+    semantic.add_argument("--limit", type=int, default=DEFAULT_BATCH_SIZE)
+    semantic.add_argument("--offset", type=int, default=0)
+    semantic.add_argument("--eligibility", choices=("eligible", "unknown"))
+    semantic.add_argument("--job-id", action="append", help="Reload evidence for this posting. Repeat for multiple IDs.")
+    review = commands.add_parser("review-semantic-matches", help="Validate host agent judgments from a private JSON file")
+    review.add_argument("input", type=Path, help="JSON object with assessments, hours and optional eligibility")
     commands.add_parser("show").add_argument("job_id")
     commands.add_parser("reviewer-keygen", help="Create an encrypted application signing key").add_argument("path", type=Path)
     approval = commands.add_parser("approve", help="Review and sign one application request")
@@ -146,6 +155,8 @@ def main(argv=None):
                 time.sleep(args.interval)
         elif args.command == "list":
             result = work.list_jobs(args.scope, args.limit, args.hours, eligibility=args.eligibility)
+        elif args.command == "semantic-candidates":
+            result = work.semantic_candidates(args.hours, args.limit, args.offset, args.eligibility, args.job_id)
         elif args.command == "show":
             result = work.show(args.job_id)
         elif args.command == "reviewer-keygen":

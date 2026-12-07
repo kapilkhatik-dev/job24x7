@@ -24,6 +24,12 @@ Saved search preferences and candidate-confirmed work authorization are applied 
 
 Canonical URLs and provider-scoped posting IDs reconcile exact listing copies. `duplicate_group` flags likely related postings by employer and normalized title and records variant fields. Each regional or requisition variant retains its own posting ID and URL. Description overlap can strengthen a grouping signal.
 
+## Host semantic review
+
+Codex or Claude can assess relevance from the employer's duties and candidate-confirmed CV responsibilities. The `semantic_candidates` MCP tool and `job24x7 semantic-candidates` CLI expose bounded batches of recently verified postings, including roles beyond the configured title phrases when related roles are allowed. Entries without descriptions use the supported public Greenhouse detail lookup before review. Use `job_ids` through MCP or `--job-id` in the CLI to refresh specific records after getting details.
+
+Return the host's judgments through `review_semantic_matches`. Job24x7 validates the supplied citations and rechecks publication time, eligibility, explicit exclusions, availability and experience constraints. Candidates with unresolved eligibility or experience remain review leads. The tool returns the judgments for the current search. A change to the posting or candidate evidence requires a fresh comparison. The deterministic search remains available through the standard list and search commands. See the [host workflow](../skills/job24x7/references/questionnaire.md#semantic-review).
+
 ## Optional alerts
 
 Save a job alert as `.eml` or put a JSON array of objects with `url` and optional `title` in the private `inbox/` folder. For optional IMAP, route alerts to a dedicated folder and supply `JOB24X7_IMAP_HOST`, `JOB24X7_IMAP_USER`, `JOB24X7_IMAP_PASSWORD`, and `JOB24X7_IMAP_FOLDER` to the process. Set `--no-mail` on `collect` or `watch` to skip IMAP. The CLI `search` command skips IMAP by default.

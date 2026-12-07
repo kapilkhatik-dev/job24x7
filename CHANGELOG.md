@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add host semantic review of confirmed CV duties against job descriptions, including differently titled roles. Validate citations and recheck freshness and eligibility before returning suggestions.
+
 - Apply saved location, work-mode, and country-specific authorization facts to eligibility checks.
 - Add evidence and coverage for role, skills, responsibilities, experience, and seniority ranking.
 - Reconcile exact provider postings and label related regional or requisition variants without collapsing them.

@@ -5,6 +5,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+from .semantic import DEFAULT_BATCH_SIZE
 from .workflow import Workflow
 
 JobLevel = Literal["internship", "entry", "junior", "mid", "senior", "lead"]
@@ -39,6 +40,24 @@ def list_jobs(
 ) -> list[dict]:
     """List jobs with fit evidence, eligibility checks and duplicate groups. Use all to inspect exclusions."""
     return work.list_jobs(scope, limit, hours, eligibility=eligibility)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def semantic_candidates(
+    hours: int | None = None, limit: int = DEFAULT_BATCH_SIZE, offset: int = 0,
+    eligibility: Literal["eligible", "unknown"] | None = None, job_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Get job and CV evidence for semantic review. Use verify_greenhouse_job for needs_job_details."""
+    return work.semantic_candidates(hours, limit, offset, eligibility, job_ids)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def review_semantic_matches(
+    assessments: list[dict[str, Any]], hours: int | None = None,
+    eligibility: Literal["eligible", "unknown"] | None = None,
+) -> dict[str, Any]:
+    """Validate semantic assessments with a job ID, evidence key, fit, explanation and listing/CV evidence pairs."""
+    return work.review_semantic_matches(assessments, hours, eligibility)
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))

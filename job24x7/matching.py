@@ -129,6 +129,12 @@ def match_listing(job, targets):
     return {**result, "match_score": score, "match_coverage": coverage, "match_evidence": evidence}
 
 
+def visible_for_discovery(job, attempts, now):
+    expiry = job.get("_expiry_date")
+    return (job["job_id"] not in attempts and job.get("open") is not False
+            and (not expiry or expiry >= now.date().isoformat()))
+
+
 def shortlist_match(job):
     return (job["relevance"] == "Relevant" and job["experience_fit"] in {"match", "unspecified"}
             and job.get("eligibility_status") != "ineligible")

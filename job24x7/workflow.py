@@ -34,6 +34,7 @@ from .matching import (
     review_match,
     shortlist_match,
     title_words,
+    visible_for_discovery,
 )
 from .profile import (
     CAREER_LEVELS,
@@ -52,6 +53,14 @@ from .publication import (
     clear_original_evidence,
     greenhouse_evidence_url,
     has_original_evidence,
+)
+from .semantic import (
+    DEFAULT_BATCH_SIZE,
+    MAX_BATCH_SIZE,
+    cv_duties,
+    ranking_key,
+    semantic_candidate,
+    validate_assessment,
 )
 from .source_http import SourceError, greenhouse_posting
 from .tracker import PENDING, destination
@@ -310,13 +319,11 @@ class Workflow:
             freshness = is_fresh(job, hours, now)
             if eligibility and job["eligibility_status"] != eligibility:
                 continue
-            if scope != "all" and (identity in application_states or job.get("open") is False):
+            if scope != "all" and not visible_for_discovery(job, application_states, now):
                 continue
             if scope == "fresh" and (not freshness or not shortlist_match(job)):
                 continue
             if scope == "review" and not review_match(job, freshness):
-                continue
-            if job.get("_expiry_date") and job["_expiry_date"] < now.date().isoformat() and scope != "all":
                 continue
             item = {key: job.get(key) for key in (
                 "job_id", "title", "company", "application_url", "location", "posted_at", "posted_basis",
@@ -341,6 +348,86 @@ class Workflow:
             job["job_id"],
         ), reverse=True)
         return selected[:limit]
+
+    def semantic_context(self, hours, eligibility):
+        if eligibility not in (None, "eligible", "unknown"):
+            raise WorkflowError("Semantic review eligibility must be eligible or unknown.")
+        targets = discovery_targets(self.profile())
+        window = posting_hours(targets.get("freshness_hours"), hours)
+        return targets, cv_duties(targets), window
+
+    def semantic_candidates(self, hours=None, limit=DEFAULT_BATCH_SIZE, offset=0, eligibility=None, job_ids=None):
+        if type(limit) is not int or not 1 <= limit <= MAX_BATCH_SIZE or type(offset) is not int or offset < 0:
+            raise WorkflowError(f"Use a batch limit from 1 to {MAX_BATCH_SIZE} and a nonnegative offset.")
+        if job_ids is not None and (
+            not isinstance(job_ids, list) or len(job_ids) > MAX_BATCH_SIZE
+            or any(not isinstance(identity, str) or not identity for identity in job_ids)
+        ):
+            raise WorkflowError(f"Provide at most {MAX_BATCH_SIZE} job IDs when refreshing evidence.")
+        targets, duties, window = self.semantic_context(hours, eligibility)
+        result = {
+            "status": "ready" if duties else "needs_cv_duties",
+            "posting_window_hours": window, "eligibility_filter": eligibility,
+            "target_titles": targets.get("titles") or [], "cv_duties": duties,
+            "candidates": [], "needs_job_details": [], "next_offset": None,
+        }
+        if not duties:
+            return result
+        rows, states = self.discovery_snapshot()
+        now = now_utc()
+        postings = rows.values() if job_ids is None else (rows[key] for key in dict.fromkeys(job_ids) if key in rows)
+        candidates = [
+            candidate for job in postings if (
+                candidate := semantic_candidate(job, targets, duties, window, eligibility, states, now,
+                                               include_missing_details=True)
+            ) is not None
+        ]
+        candidates.sort(key=ranking_key, reverse=True)
+        end = offset + limit
+        page = candidates[offset:end]
+        result.update(
+            candidates=[candidate for candidate in page if "evidence_key" in candidate],
+            needs_job_details=[candidate for candidate in page if "greenhouse_posting" in candidate],
+            next_offset=end if end < len(candidates) else None,
+        )
+        return result
+
+    def review_semantic_matches(self, assessments, hours=None, eligibility=None):
+        if not isinstance(assessments, list) or len(assessments) > MAX_BATCH_SIZE:
+            raise WorkflowError(f"Review at most {MAX_BATCH_SIZE} postings at a time.")
+        ids = [entry.get("job_id") if isinstance(entry, dict) else None for entry in assessments]
+        if any(not isinstance(identity, str) or not identity for identity in ids) or len(set(ids)) != len(ids):
+            raise WorkflowError("Provide a unique job ID for each semantic assessment.")
+        targets, duties, window = self.semantic_context(hours, eligibility)
+        rows, states = self.discovery_snapshot()
+        now = now_utc()
+        result = {
+            "posting_window_hours": window, "eligibility_filter": eligibility,
+            "matches": [], "review_leads": [], "skipped": [], "rejected": [],
+        }
+        groups = duplicate_groups(rows.values())
+        for identity, assessment in zip(ids, assessments):
+            row = rows.get(identity)
+            candidate = semantic_candidate(row, targets, duties, window, eligibility, states, now) if row and duties else None
+            if candidate is None:
+                result["rejected"].append({"job_id": identity, "reason": "The posting or CV no longer meets the review requirements."})
+                continue
+            try:
+                judgment = validate_assessment(candidate, duties, assessment)
+            except WorkflowError as error:
+                result["rejected"].append({"job_id": identity, "reason": str(error)})
+                continue
+            if judgment["fit"] in {"weak", "insufficient_evidence"}:
+                result["skipped"].append({"job_id": identity, **judgment})
+                continue
+            item = {key: value for key, value in candidate.items() if key not in {"job_description", "evidence_key"}}
+            item.update(semantic_fit=judgment, fresh=True, duplicate_group=groups.get(identity))
+            resolved = item["eligibility_status"] == "eligible" and item["experience_fit"] in {"match", "unspecified"}
+            result["matches" if resolved else "review_leads"].append(item)
+        for key in ("matches", "review_leads"):
+            result[key].sort(key=lambda job: (job["semantic_fit"]["fit"] == "strong", job["posted_at"], job["job_id"]),
+                             reverse=True)
+        return result
 
     def search(self, titles, hours=None, limit=20, include_review=False, *, eligibility=None):
         if not 1 <= limit <= 100:
