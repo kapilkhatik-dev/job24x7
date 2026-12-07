@@ -7,6 +7,8 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .geography import country_code, country_records
+
 
 class WorkflowError(ValueError):
     pass
@@ -23,7 +25,7 @@ PROFILE_FIELDS = {
     "name": {"first", "last", "preferred"},
     "contact": {"email", "phone", "city", "country", "utc_offset_hours", "linkedin", "github", "portfolio"},
     "documents": {"resume", "cover_letter"},
-    "employment": {"notice_days", "start_date", "experience_years", "skills", "skills_years"},
+    "employment": {"notice_days", "start_date", "experience_years", "skills", "skills_years", "responsibilities"},
     "targets": {"titles", "related_titles", "exclude_titles", "location_countries", "freshness_hours",
                 "career_stage", "levels", "relevant_experience_years"},
     "preferences": {"remote", "hybrid", "on_site", "relocation"},
@@ -60,6 +62,9 @@ def merge_candidate_profile(profile, patch, home):
         raise WorkflowError("Provide the confirmed candidate profile fields to save.")
     updated = dict(profile)
     for section, fields in patch.items():
+        if section == "work_authorization":
+            updated[section] = merge_authorizations(updated.get(section) or {}, fields)
+            continue
         if section not in PROFILE_FIELDS or not isinstance(fields, dict) or fields.keys() - PROFILE_FIELDS[section]:
             raise WorkflowError("Only supported candidate profile fields can be updated during setup.")
         values = {**updated.get(section, {})}
@@ -78,10 +83,15 @@ def merge_candidate_profile(profile, patch, home):
                 elif field in {"experience_years", "relevant_experience_years"}:
                     if not experience_years(value):
                         raise WorkflowError("Specify confirmed years of experience as a nonnegative number.")
-                elif field in {"levels", "skills", "titles", "related_titles", "exclude_titles", "location_countries"}:
+                elif field in {"levels", "skills", "titles", "related_titles", "exclude_titles", "location_countries", "responsibilities"}:
                     if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
                         raise WorkflowError(f"{field} must be a list of nonempty strings.")
                     value = list(dict.fromkeys(item.strip() for item in value))
+                    if field == "location_countries":
+                        value = [country_code(item) for item in value]
+                        if any(item is None for item in value):
+                            raise WorkflowError("Use an ISO country code or a country name for each selected location.")
+                        value = list(dict.fromkeys(value))
                     if field == "levels" and set(value) - JOB_LEVELS:
                         raise WorkflowError("Use internship, entry, junior, mid, senior, or lead as job levels.")
                 elif field == "skills_years":
@@ -106,6 +116,20 @@ def merge_candidate_profile(profile, patch, home):
                     value = value.strip()
             values[field] = value
         updated[section] = values
+    return updated
+
+
+def merge_authorizations(existing, fields):
+    if not isinstance(fields, dict):
+        raise WorkflowError("Provide confirmed work authorization by country.")
+    updated = country_records(existing)
+    for key, values in fields.items():
+        code = country_code(key)
+        if (not code or not isinstance(values, dict) or not values
+                or values.keys() - {"authorized", "requires_sponsorship"}
+                or any(type(value) is not bool and value is not None for value in values.values())):
+            raise WorkflowError("Use a country with authorized and requires_sponsorship set to true, false, or null.")
+        updated[code] = {**(updated.get(code) or {}), **values}
     return updated
 
 
@@ -175,8 +199,11 @@ def answer_for(profile, job_id, field, country):
         return nested(profile, KEYS[key]), KEYS[key]
     if key in CONTEXT_FIELDS and country:
         section, name = CONTEXT_FIELDS[key]
-        value = nested(profile, f"{section}.{country}.{name}")
-        return value, f"{section}.{country}.{name}"
+        if section == "work_authorization":
+            code = country_code(country) or country
+            value = nested(country_records(profile.get(section) or {}), f"{code}.{name}")
+            return value, f"{section}.{code}.{name}"
+        return nested(profile, f"{section}.{country}.{name}"), f"{section}.{country}.{name}"
     if key == "skill_years" and field.get("skill"):
         match = label_key(field["skill"])
         for skill, years in nested(profile, "employment.skills_years").items():

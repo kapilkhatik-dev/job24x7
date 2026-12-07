@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Apply saved location, work-mode, and country-specific authorization facts to eligibility checks.
+- Add evidence and coverage for role, skills, responsibilities, experience, and seniority ranking.
+- Reconcile exact provider postings and label related regional or requisition variants without collapsing them.
+
 ## v0.5.0
 
 - Require a one-time reviewer signature for every application reservation. Set up a reviewer key before reserving applications after upgrading.

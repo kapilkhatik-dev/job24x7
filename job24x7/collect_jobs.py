@@ -7,6 +7,7 @@ import csv
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import sqlite3
@@ -18,6 +19,16 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .alerts import PLATFORMS, collect_alerts
+from .duplicates import (
+    ats_identity,
+    conflicting_alias,
+    distinct_id,
+    duplicate_groups,
+    identity_from_url,
+    posting_identity,
+)
+from .eligibility import availability, candidate_geography
+from .eligibility import work_mode as parse_work_mode
 from .matching import (
     contains_title,
     match_listing,
@@ -42,7 +53,8 @@ EXPORT_FIELDS = [
     "timezone_restrictions", "relocation", "visa_sponsorship", "source",
     "source_url", "published_date", "posted_at", "posted_basis", "platform", "last_checked", "notes",
     "date_evidence_url", "date_evidence_source", "title_match", "experience_level", "experience_fit", "minimum_relevant_years", "experience_reason",
-    "relevance_reason", "source_credit",
+    "relevance_reason", "source_credit", "eligibility_status", "eligibility_checks", "match_score", "match_coverage",
+    "match_evidence", "ats_posting_id", "requisition_id", "employment_type", "duplicate_group",
 ]
 HUMAN_FIELDS = {"application_status", "followup_status", "date_applied", "followup_due", "notes"}
 APPLICATION_STATUSES = ["New", "Shortlisted", "Applied", "Interviewing", "Offer", "Rejected", "Withdrawn", "Closed"]
@@ -128,19 +140,18 @@ def values_list(value):
 
 
 def utc_offset(value):
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().upper().replace("UTC", "").replace("GMT", "")
-    if text in ("Z", ""):
-        return 0.0 if text == "Z" else None
-    try:
-        if ":" in text:
-            hours, minutes = text.split(":", 1)
-            sign = -1 if text.startswith("-") else 1
-            return sign * (abs(float(hours)) + float(minutes) / 60)
-        return float(text)
-    except ValueError:
-        return None
+    if type(value) in (int, float):
+        result = value
+    else:
+        text = str(value).strip().upper()
+        if text in ("Z", "UTC", "GMT"):
+            return 0.0
+        match = re.fullmatch(r"(?:UTC|GMT)?([+-])?(\d{1,2})(?:(?::([0-5]\d))|(\.\d+))?", text)
+        if not match:
+            return None
+        sign, hours, minutes, fraction = match.groups()
+        result = (int(hours) + (int(minutes) / 60 if minutes else float(fraction or 0))) * (-1 if sign == "-" else 1)
+    return float(result) if math.isfinite(result) and -12 <= result <= 14 else None
 
 
 def offset_label(value):
@@ -167,9 +178,9 @@ def location_countries(location):
 def canonical_url(url):
     parts = urlsplit(str(url).strip())
     path = re.sub(r"/+$", "", parts.path)
-    if "lever.co" in parts.netloc and path.endswith("/apply"):
+    if parts.hostname in {"jobs.lever.co", "jobs.eu.lever.co"} and path.endswith("/apply"):
         path = path[:-6]
-    if "ashbyhq.com" in parts.netloc and path.endswith("/application"):
+    if parts.hostname == "jobs.ashbyhq.com" and path.endswith("/application"):
         path = path[:-12]
     query = sorted((key, value) for key, value in parse_qsl(parts.query) if not key.lower().startswith("utm_") and key.lower() not in {"source", "ref", "referrer", "sourceid"})
     return urlunsplit((parts.scheme.lower() or "https", parts.netloc.lower(), path, urlencode(query), ""))
@@ -181,17 +192,13 @@ def stable_id(application_url, source, source_id):
 
 
 def evidence_flag(text, subject):
-    """Only direct text evidence enables a Yes; negative evidence takes priority."""
-    lowered = plain(text).lower()
-    if subject == "visa":
-        negative = r"(?:no|without|not available|unavailable)\s+(?:employment\s+|work\s+)?(?:visa\s+)?sponsorship|(?:cannot|can.t|unable to|will not|do not|does not|don.t|won.t)\s+(?:provide\s+|offer\s+)?(?:visa\s+)?sponsor|(?:visa\s+)?sponsorship\s+(?:is\s+)?(?:not available|not provided|not offered|unavailable)|not\s+(?:provide|offer)\s+(?:any\s+)?(?:visa\s+)?sponsorship"
-        positive = r"(?:visa|work permit)\s+(?:sponsorship|support|assistance)\s+(?:is\s+)?(?:available|provided|offered)|(?:provide|offer|provides|offers|providing)\s+(?:full\s+)?(?:support with visa|visa sponsorship|visa support|visa assistance)|(?:can|will|do)\s+sponsor\s+(?:a\s+|your\s+)?(?:work\s+)?visa|sponsor\s+(?:work\s+)?visas"
-    else:
-        negative = r"no\s+relocation|relocation\s+(?:assistance\s+|support\s+)?(?:is\s+)?(?:not available|not provided|not offered|unavailable)|(?:do not|does not|cannot|will not)\s+(?:provide|offer)\s+relocation"
-        positive = r"relocation\s+(?:assistance|support|package|provided)|(?:provide|offer|provides|offers)\s+(?:comprehensive\s+)?relocation"
-    if re.search(negative, lowered):
-        return "No"
-    return "Yes (listing text; verify)" if re.search(positive, lowered) else "Unknown"
+    status, _ = availability(plain(text), subject)
+    return {"available": "Yes (listing text; verify)", "not_available": "No", "unknown": "Unknown"}[status]
+
+
+def description_text(value):
+    blocks = re.sub(r"</?(?:li|p|br|h[1-6]|div)\b[^>]*>", "\n", html.unescape(str(value or "")), flags=re.IGNORECASE)
+    return "\n".join(line for raw in blocks.splitlines() if (line := plain(raw)))
 
 
 def assess_eligibility(location, work_mode, countries=None, timezones=None, structured=False, country="", offset=None):
@@ -237,6 +244,7 @@ def normalize(source, item, checked_at):
     name = source["name"]
     countries = timezones = None
     structured = False
+    employment_type = None
     timestamp_field, posted_basis = {
         "himalayas": ("pubDate", "feed_updated"),
         "remotive": ("publication_date", "source_reported"),
@@ -262,6 +270,7 @@ def normalize(source, item, checked_at):
         location = "; ".join(str(x) for x in values_list(countries)) or ("Worldwide (feed field)" if countries is not None else "Not stated")
         work_mode = "Remote"
         description = item.get("description", item.get("excerpt", ""))
+        employment_type = item.get("employmentType")
         published = iso_day(item.get("pubDate"))
         source_id = item.get("guid", application)
     elif adapter == "remotive":
@@ -283,7 +292,9 @@ def normalize(source, item, checked_at):
         title, company = item.get("title", ""), item.get("company_name", source.get("company", ""))
         application = source_url = item.get("absolute_url", "")
         location = item.get("location", {})
-        location = location.get("name", "Not stated") if isinstance(location, dict) else location
+        if isinstance(location, dict):
+            countries = location.get("country")
+            location = location.get("name", "Not stated")
         description = item.get("content", "")
         work_mode = infer_work_mode(location)
         published = iso_day(item.get("first_published"))
@@ -293,7 +304,12 @@ def normalize(source, item, checked_at):
         application, source_url = item.get("applyUrl", ""), item.get("hostedUrl", "")
         categories = item.get("categories", {}) or {}
         location = categories.get("location", "Not stated")
-        description = plain(item.get("descriptionPlain", item.get("description", ""))) + " " + " ".join(plain(part.get("content", "")) for part in item.get("lists", []) if isinstance(part, dict))
+        sections = [item.get("descriptionPlain", item.get("description", ""))]
+        for part in item.get("lists") or []:
+            if isinstance(part, dict):
+                sections.append(f"{plain(part.get('text'))}: {description_text(part.get('content'))}")
+        description = "\n".join(description_text(section) for section in sections)
+        employment_type = categories.get("commitment")
         work_mode = item.get("workplaceType", "") or infer_work_mode(location)
         published, source_id = iso_day(item.get("createdAt")), item.get("id", application)
     elif adapter == "workable":
@@ -303,6 +319,8 @@ def normalize(source, item, checked_at):
         source_url = item.get("url") or item.get("shortlink") or ""
         application = item.get("application_url") or source_url
         location = ", ".join(plain(item.get(field)) for field in ("city", "country") if item.get(field)) or "Not stated"
+        countries = item.get("country")
+        employment_type = item.get("employment_type")
         work_mode = "Remote" if item.get("telecommuting") is True else infer_work_mode(location)
         description = item.get("description", "")
         published, source_id = iso_day(item.get("published_on")), item.get("shortcode", application)
@@ -318,6 +336,8 @@ def normalize(source, item, checked_at):
         location = (plain(location_data.get("fullLocation")) or
                     ", ".join(plain(location_data.get(field)) for field in ("city", "country") if location_data.get(field))
                     or "Not stated")
+        countries = location_data.get("country")
+        employment_type = (item.get("typeOfEmployment") or {}).get("label")
         work_mode = "Remote" if location_data.get("remote") is True else infer_work_mode(location)
         description, published = "", iso_day(item.get("releasedDate"))
     elif adapter == "ashby":
@@ -337,6 +357,11 @@ def normalize(source, item, checked_at):
     application = str(application or source_url)
     if not title or not application.startswith(("https://", "http://")):
         raise SourceError("Listing missing required title or http(s) application URL")
+    feed_countries = values_list(countries)
+    worldwide_feed = structured and isinstance(countries, (list, tuple)) and not countries
+    raw_offsets = values_list(timezones)
+    feed_offsets = [offset for value in raw_offsets if (offset := utc_offset(value)) is not None]
+    incomplete_offsets = len(raw_offsets) != len(feed_offsets)
     if not structured and not countries:
         countries = location_countries(location) or None
     country_text, tz_text, eligibility = assess_eligibility(
@@ -350,6 +375,8 @@ def normalize(source, item, checked_at):
     if adapter == "alerts":
         relevance, priority, reason = "Needs review", "Review", "Alert link; verify the employer listing and posting time"
     listing_text = plain(title) + " " + plain(description)
+    ats = ats_identity(adapter, str(source.get("slug") or ""), str(source_id or ""),
+                   str(source.get("region") or "") if adapter == "lever" else "") or identity_from_url(application)
     record = {
         "job_id": stable_id(application, name, source_id), "company": plain(company),
         "title": plain(title), "location": plain(location), "work_mode": plain(work_mode),
@@ -366,7 +393,13 @@ def normalize(source, item, checked_at):
         "last_observed_at": iso_instant(checked_at),
         "last_checked": iso_day(checked_at), "notes": "", "relevance_reason": reason,
         "source_credit": source.get("credit", name),
-        "_description": plain(description), "_source_id": str(source_id), "_adapter": adapter,
+        "ats_posting_id": ats.rsplit(":", 1)[-1] if ats else "",
+        "requisition_id": plain(item.get("requisition_id") or item.get("requisitionId")),
+        "employment_type": plain(employment_type or item.get("employment_type")),
+        "_description": description_text(description), "_source_id": str(source_id), "_adapter": adapter,
+        "_ats_identity": ats, "_feed_countries": feed_countries, "_worldwide_feed": worldwide_feed,
+        "_feed_utc_offsets": list(dict.fromkeys(feed_offsets)),
+        "_unparsed_timezone_restrictions": incomplete_offsets,
         "_attributions": [{"source": name, "source_url": str(source_url), "application_url": application, "credit": source.get("credit", name)}],
     }
     if adapter == "greenhouse" and posted_at and source.get("slug") and str(source_id).isdigit():
@@ -378,18 +411,19 @@ def normalize(source, item, checked_at):
 
 
 def infer_work_mode(location):
-    location = plain(location)
-    if re.search(r"\b(remote|home.based|worldwide)\b", location, re.IGNORECASE):
-        return "Remote"
-    return "Hybrid" if re.search(r"\bhybrid\b", location, re.IGNORECASE) else "Not stated; verify"
+    return {"remote": "Remote", "hybrid": "Hybrid", "on_site": "On-site"}.get(
+        parse_work_mode(plain(location)), "Not stated; verify",
+    )
 
 
 def open_database(path):
     connection = sqlite3.connect(path)
     connection.execute("CREATE TABLE IF NOT EXISTS opportunities (job_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
     connection.execute("CREATE TABLE IF NOT EXISTS url_aliases (url TEXT PRIMARY KEY, job_id TEXT NOT NULL)")
+    connection.execute("CREATE TABLE IF NOT EXISTS posting_keys (posting_key TEXT PRIMARY KEY, job_id TEXT NOT NULL)")
     for identity, payload in connection.execute("SELECT job_id,payload FROM opportunities").fetchall():
         record = json.loads(payload)
+        register_posting_key(connection, record, identity)
         for url in record_aliases(record):
             connection.execute("INSERT OR IGNORE INTO url_aliases(url,job_id) VALUES (?,?)", (url, identity))
     return connection
@@ -402,16 +436,44 @@ def record_aliases(record):
     return list(dict.fromkeys(canonical_url(url) for url in urls if url.startswith(("https://", "http://"))))
 
 
+def find_posting_id(connection, record):
+    key = posting_identity(record)
+    if key and connection.execute("SELECT 1 FROM sqlite_master WHERE name='posting_keys' AND type='table'").fetchone():
+        row = connection.execute("SELECT job_id FROM posting_keys WHERE posting_key=?", (key,)).fetchone()
+        return row[0] if row else None
+    return None
+
+
+def register_posting_key(connection, record, job_id):
+    key = posting_identity(record)
+    if key:
+        connection.execute("INSERT OR IGNORE INTO posting_keys VALUES (?,?)", (key, job_id))
+
+
 def upsert_record(connection, incoming, discovered_on):
     record = dict(incoming)
-    for alias in record_aliases(record):
-        known = connection.execute("SELECT job_id FROM url_aliases WHERE url=?", (alias,)).fetchone()
-        if known:
-            record["job_id"] = known[0]
-            break
+    identity = find_posting_id(connection, record)
+    if identity:
+        record["job_id"] = identity
+    else:
+        for alias in record_aliases(record):
+            known = connection.execute(
+                "SELECT o.job_id,o.payload FROM url_aliases AS u JOIN opportunities AS o ON o.job_id=u.job_id WHERE u.url=?",
+                (alias,),
+            ).fetchone()
+            if known and not conflicting_alias(record, json.loads(known[1])):
+                record["job_id"] = known[0]
+                break
+
     previous = connection.execute("SELECT payload FROM opportunities WHERE job_id=?", (record["job_id"],)).fetchone()
+    if previous and not identity and conflicting_alias(record, json.loads(previous[0])):
+        record["job_id"] = distinct_id(record)
+        previous = connection.execute("SELECT payload FROM opportunities WHERE job_id=?", (record["job_id"],)).fetchone()
     if previous:
         old = json.loads(previous[0])
+        if not record.get("_ats_identity") and posting_identity(old):
+            record["_ats_identity"] = posting_identity(old)
+            record["ats_posting_id"] = record["_ats_identity"].rsplit(":", 1)[-1]
         if record.get("_adapter") == "alerts" and old.get("_adapter") not in (None, "alerts"):
             record = {**old, "_attributions": record["_attributions"]}
         if has_original_evidence(old) and not has_original_evidence(record):
@@ -429,6 +491,7 @@ def upsert_record(connection, incoming, discovered_on):
     else:
         record["first_found"] = iso_day(discovered_on)
     connection.execute("INSERT OR REPLACE INTO opportunities(job_id,payload) VALUES (?,?)", (record["job_id"], json.dumps(record, ensure_ascii=False)))
+    register_posting_key(connection, record, record["job_id"])
     for alias in record_aliases(record):
         connection.execute("INSERT OR IGNORE INTO url_aliases(url,job_id) VALUES (?,?)", (alias, record["job_id"]))
     return record
@@ -590,7 +653,7 @@ def extract_items(adapter, data):
 
 
 def csv_safe(value):
-    text = str(value if value is not None else "")
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True) if isinstance(value, (list, dict)) else str(value if value is not None else "")
     return "'" + text if text.startswith(("\t", "\r", "\n")) or text.lstrip().startswith(("=", "+", "-", "@")) else text
 
 
@@ -703,10 +766,15 @@ def collect(config, output_dir, offline=False, tracker_path=None, seed_jobs=None
     imported_after = import_manual_statuses(database, imported_rows)
     database.commit()
     rows = [json.loads(row[0]) for row in database.execute("SELECT payload FROM opportunities")]
-    targets = config.get("candidate_targets", {})
+    targets = dict(config.get("candidate_targets") or {})
+    targets.setdefault("eligibility_context", candidate_geography({"contact": {
+        "country": config.get("country_name"), "utc_offset_hours": config.get("timezone_offset"),
+    }}))
+    targets.setdefault("fit_profile", {"skills": config.get("candidate_skills") or []})
+    groups = duplicate_groups(rows)
     hours = posting_hours(targets.get("freshness_hours", config.get("freshness_hours")))
     now = now_utc()
-    rows = [match_listing(record, targets) for record in rows]
+    rows = [{**match_listing(record, targets), "duplicate_group": groups.get(record["job_id"])} for record in rows]
     for record in rows:
         if record.get("_expiry_date") and record["_expiry_date"] < discovered_on:
             record["relevance"] = "Excluded"

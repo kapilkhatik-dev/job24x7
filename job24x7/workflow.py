@@ -17,6 +17,7 @@ from .approval import check_signature
 from .collect_jobs import (
     canonical_url,
     collect,
+    find_posting_id,
     is_fresh,
     iso_instant,
     load_source_config,
@@ -25,6 +26,7 @@ from .collect_jobs import (
     stable_id,
     valid_slug,
 )
+from .duplicates import duplicate_groups
 from .google_tracker import TrackerError
 from .matching import (
     discovery_targets,
@@ -87,7 +89,7 @@ def merge_observation(discovered, observed):
     ):
         # Keep the API identity and timestamp. A reviewer can still flag a closure.
         overrides = ("open", "verified_at", "verification_evidence", "reported_posted_at",
-                     "verified_level", "minimum_relevant_years")
+                     "verified_level", "minimum_relevant_years", "location")
         return {**discovered, **{key: observed[key] for key in overrides if key in observed}}
     clear_original_evidence(observed)
     return observed
@@ -155,6 +157,7 @@ class Workflow:
             "levels": targets.get("levels") or list(CAREER_LEVELS.get(targets.get("career_stage"), ())),
             "relevant_experience_years": targets.get("relevant_experience_years"),
             "freshness_hours": targets.get("freshness_hours"),
+            "work_modes": {key: profile.get("preferences", {}).get(key) for key in ("remote", "hybrid", "on_site")},
         }
         missing = []
         if resume is None:
@@ -167,6 +170,11 @@ class Workflow:
             for field, value in profile.get(section, {}).items()
             if field in fields and value is not None and value not in ("", [], {})
         ]
+        known.extend(
+            f"work_authorization.{code}.{key}"
+            for code, facts in targets["eligibility_context"]["authorizations"].items()
+            for key, value in facts.items() if type(value) is bool
+        )
         return {
             "initialized": True, "profile_path": str(self.profile_file),
             "resume_path": str(resume) if resume else None,
@@ -264,12 +272,7 @@ class Workflow:
             return merge_observation(None, observed)
         raise WorkflowError("Unknown job ID. Fetch jobs first or verify a specific employer link.")
 
-    def list_jobs(self, scope="fresh", limit=25, hours=None, *, targets=None, ranked=False):
-        if targets is None:
-            targets = discovery_targets(self.profile())
-        hours = posting_hours(targets.get("freshness_hours"), hours)
-        if scope not in {"fresh", "review", "all"} or type(limit) is not int or not 1 <= limit <= 100:
-            raise WorkflowError("Scope must be fresh, review, or all. Limit must be 1 to 100.")
+    def discovery_snapshot(self):
         rows = {}
         database = self.discovery_db()
         if database is not None:
@@ -278,12 +281,35 @@ class Workflow:
         with self.private_db() as connection:
             for job_id, data in connection.execute("SELECT job_id,data FROM reviews"):
                 rows[job_id] = merge_observation(rows.get(job_id), json.loads(data))
-            application_states = dict(connection.execute("SELECT job_id,receipt FROM attempts"))
+            states = dict(connection.execute("SELECT job_id,receipt FROM attempts"))
+        return rows, states
+
+    def show(self, job_id):
+        rows, _ = self.discovery_snapshot()
+        if job_id not in rows:
+            raise WorkflowError("Unknown job ID. Fetch jobs first or verify a specific employer link.")
+        job = match_listing(rows[job_id], discovery_targets(self.profile()))
+        return {**job, "duplicate_group": duplicate_groups(rows.values()).get(job_id)}
+
+    def list_jobs(self, scope="fresh", limit=25, hours=None, *, targets=None, ranked=None, eligibility=None):
+        if targets is None:
+            targets = discovery_targets(self.profile())
+        hours = posting_hours(targets.get("freshness_hours"), hours)
+        if scope not in {"fresh", "review", "all"} or type(limit) is not int or not 1 <= limit <= 100:
+            raise WorkflowError("Scope must be fresh, review, or all. Limit must be 1 to 100.")
+        if eligibility not in {None, "eligible", "ineligible", "unknown"}:
+            raise WorkflowError("Eligibility must be eligible, ineligible, or unknown.")
+        if ranked is None:
+            ranked = scope != "all"
+        rows, application_states = self.discovery_snapshot()
+        groups = duplicate_groups(rows.values())
         selected = []
         now = now_utc()
         for identity, row in rows.items():
             job = match_listing(row, targets)
             freshness = is_fresh(job, hours, now)
+            if eligibility and job["eligibility_status"] != eligibility:
+                continue
             if scope != "all" and (identity in application_states or job.get("open") is False):
                 continue
             if scope == "fresh" and (not freshness or not shortlist_match(job)):
@@ -296,7 +322,10 @@ class Workflow:
                 "job_id", "title", "company", "application_url", "location", "posted_at", "posted_basis",
                 "source", "platform", "open", "last_observed_at", "relevance", "experience_level", "date_evidence_url",
                 "title_match", "experience_fit", "experience_reason", "minimum_relevant_years", "date_evidence_source",
+                "work_mode", "eligibility_status", "eligibility_checks", "match_score", "match_coverage", "match_evidence",
+                "ats_posting_id", "requisition_id", "employment_type",
             )}
+            item["duplicate_group"] = groups.get(identity)
             item["fresh"] = freshness
             item["posting_window_hours"] = hours
             if identity in application_states:
@@ -305,14 +334,19 @@ class Workflow:
         title_rank = {"primary": 3, "related": 2, "suggested": 1}
         selected.sort(key=lambda job: (
             title_rank.get(job["title_match"], 0) if ranked else 0,
+            job["eligibility_status"] == "eligible" if ranked else False,
             job["experience_fit"] == "match" if ranked else False,
+            (job["match_score"] or 0) if ranked else 0,
             job["posted_at"] or job["last_observed_at"] or "",
+            job["job_id"],
         ), reverse=True)
         return selected[:limit]
 
-    def search(self, titles, hours=None, limit=20, include_review=False):
+    def search(self, titles, hours=None, limit=20, include_review=False, *, eligibility=None):
         if not 1 <= limit <= 100:
             raise WorkflowError("Limit must be 1 to 100.")
+        if eligibility not in {None, "eligible", "unknown"}:
+            raise WorkflowError("Search eligibility must be eligible or unknown.")
         self.init()
         profile = self.profile()
         preferences = dict(profile.get("targets", {}))
@@ -329,10 +363,10 @@ class Workflow:
             "unique_listings_fetched": health["unique_seen_this_run"],
             "source_health": [{"source": row["source"], "status": row["status"], "received": row["fetched"]}
                               for row in health["sources"]],
-            "verified_matches": self.list_jobs("fresh", limit, window, targets=targets, ranked=True),
+            "verified_matches": self.list_jobs("fresh", limit, window, targets=targets, ranked=True, eligibility=eligibility),
         }
         if include_review:
-            result["review_leads"] = self.list_jobs("review", limit, window, targets=targets, ranked=True)
+            result["review_leads"] = self.list_jobs("review", limit, window, targets=targets, ranked=True, eligibility=eligibility)
         return result
 
     def verify(self, url, company, title, is_open, evidence, job_id=None, posted_at=None, location=None,
@@ -375,10 +409,10 @@ class Workflow:
             job["minimum_relevant_years"] = minimum_relevant_years
         job.update(application_url=url, title=title, company=company, open=is_open,
                    verified_at=now_utc().isoformat(), verification_evidence=evidence, relevance="Relevant")
-        job = match_listing(job, discovery_targets(self.profile()))
         if location:
             job["location"] = short_text(location, "the employer's location")
-        return self.save_job_review(job)
+        self.save_job_review(job)
+        return match_listing(job, discovery_targets(self.profile()))
 
     def verify_greenhouse(self, board, posting_id):
         try:
@@ -397,8 +431,13 @@ class Workflow:
                              "company": company or board}, item, now)
         except SourceError as error:
             raise WorkflowError(str(error)) from error
+        database = self.discovery_db()
+        if database is not None:
+            with database as connection:
+                job["job_id"] = find_posting_id(connection, job) or job["job_id"]
         job.update(open=True, verified_at=now, verification_evidence="Greenhouse public posting API.")
-        return self.save_job_review(job)
+        self.save_job_review(job)
+        return match_listing(job, discovery_targets(self.profile()))
 
     def save_job_review(self, job):
         with self.private_db(write=True) as connection:

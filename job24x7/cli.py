@@ -36,6 +36,7 @@ def make_parser():
     search.add_argument("--hours", type=int, help="Rolling posting window in hours")
     search.add_argument("--limit", type=int, default=20)
     search.add_argument("--include-review", action="store_true", help="Include leads needing date or level evidence")
+    search.add_argument("--eligibility", choices=("eligible", "unknown"), help="Filter results by candidate eligibility")
     commands.add_parser("audit", help="Read local submission and tracker evidence").add_argument("--job-id")
     commands.add_parser("dry-run", help="Preview available form answers without exposing values").add_argument("input", type=Path)
     commands.add_parser("collect", help="Fetch feeds and import alerts").add_argument("--no-mail", action="store_true")
@@ -46,6 +47,8 @@ def make_parser():
     listing.add_argument("--scope", choices=("fresh", "review", "all"), default="fresh")
     listing.add_argument("--limit", type=int, default=25)
     listing.add_argument("--hours", type=int, help="Use a different posting window for this listing")
+    listing.add_argument("--eligibility", choices=("eligible", "ineligible", "unknown"),
+                         help="Filter eligibility. Use --scope all to inspect exclusions.")
     commands.add_parser("show").add_argument("job_id")
     commands.add_parser("reviewer-keygen", help="Create an encrypted application signing key").add_argument("path", type=Path)
     approval = commands.add_parser("approve", help="Review and sign one application request")
@@ -120,7 +123,7 @@ def main(argv=None):
         elif args.command == "demo":
             result = demo()
         elif args.command == "search":
-            result = work.search(args.title, args.hours, args.limit, args.include_review)
+            result = work.search(args.title, args.hours, args.limit, args.include_review, eligibility=args.eligibility)
         elif args.command == "audit":
             result = work.audit(args.job_id)
         elif args.command == "dry-run":
@@ -142,9 +145,9 @@ def main(argv=None):
                         print_json({operation: f"Cycle failed ({type(error).__name__}); run {operation} for details."}, sys.stderr)
                 time.sleep(args.interval)
         elif args.command == "list":
-            result = work.list_jobs(args.scope, args.limit, args.hours)
+            result = work.list_jobs(args.scope, args.limit, args.hours, eligibility=args.eligibility)
         elif args.command == "show":
-            result = work.get(args.job_id)
+            result = work.show(args.job_id)
         elif args.command == "reviewer-keygen":
             result = keygen(args.path)
         elif args.command == "approve":

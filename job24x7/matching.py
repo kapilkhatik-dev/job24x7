@@ -2,6 +2,8 @@
 
 import re
 
+from .eligibility import candidate_geography, evaluate_eligibility
+from .fit import explain_fit, overall_minimum
 from .profile import CAREER_LEVELS
 from .publication import has_original_evidence
 
@@ -48,6 +50,9 @@ def discovery_targets(profile):
     primary_words = {title_words(term) for term in primary}
     targets["suggested_titles"] = [term for term in suggestions if title_words(term) not in primary_words]
     targets["suggest_ai_engineering"] = automatic
+    targets["eligibility_context"] = candidate_geography(profile)
+    employment = profile.get("employment") or {}
+    targets["fit_profile"] = {key: employment.get(key) or [] for key in ("skills", "responsibilities")}
     return targets
 
 
@@ -69,25 +74,32 @@ def match_listing(job, targets):
     relevance = job.get("relevance", "Relevant")
     level = job.get("verified_level") or title_level(title)
     title_match = "unfiltered"
-    if any(contains_title(normalized, term) for term in blocked):
+    preference = next((term for term in blocked if contains_title(normalized, term)), None)
+    if preference:
         relevance, title_match = "Excluded", "excluded"
     elif job.get("_adapter") == "alerts" and not job.get("verified_at"):
         relevance, title_match = "Needs review", "unverified"
     elif primary or related or suggestions:
-        if any(contains_title(normalized, term) for term in primary):
-            relevance, title_match = "Relevant", "primary"
-        elif any(contains_title(normalized, term) for term in related):
-            relevance, title_match = "Relevant", "related"
-        elif (any(contains_title(normalized, term) for term in suggestions)
-              or (targets.get("suggest_ai_engineering")
-                  and AI_SCOPE_WORDS.intersection(normalized.split())
-                  and any(contains_title(normalized, term) for term in ("Software Engineer", "Backend Engineer")))):
-            relevance, title_match = "Relevant", "suggested"
+        for kind, terms in (("primary", primary), ("related", related), ("suggested", suggestions)):
+            preference = next((term for term in terms if contains_title(normalized, term)), None)
+            if preference:
+                relevance, title_match = "Relevant", kind
+                break
         else:
-            relevance, title_match = "Excluded", "outside_target"
+            if (targets.get("suggest_ai_engineering") and AI_SCOPE_WORDS.intersection(normalized.split())
+                    and any(contains_title(normalized, term) for term in ("Software Engineer", "Backend Engineer"))):
+                relevance, title_match = "Relevant", "suggested"
+                preference = primary[0] if primary else None
+            else:
+                relevance, title_match = "Excluded", "outside_target"
 
     levels = targets.get("levels") or CAREER_LEVELS.get(targets.get("career_stage"))
     minimum = job.get("minimum_relevant_years")
+    minimum_evidence = job.get("verification_evidence")
+    if minimum is None:
+        minimum, minimum_evidence = overall_minimum(job.get("_description") or "")
+    elif not minimum_evidence:
+        minimum_evidence = f"Employer minimum recorded as {minimum} years"
     relevant_years = targets.get("relevant_experience_years")
     if levels and level and level not in levels:
         fit, reason = "outside_target", "Employer level is outside the chosen levels"
@@ -102,23 +114,29 @@ def match_listing(job, targets):
     else:
         fit, reason = "unspecified", "Candidate levels have not been set"
 
+    status, checks = evaluate_eligibility(job, targets)
     priority = job.get("priority")
-    if relevance == "Excluded" or fit == "outside_target":
+    if relevance == "Excluded" or fit == "outside_target" or status == "ineligible":
         priority = "Excluded"
     elif priority == "Excluded" or fit == "review":
         priority = "Review"
-    return {
+    result = {
         **job, "relevance": relevance, "priority": priority, "title_match": title_match, "experience_level": level,
-        "experience_fit": fit, "experience_reason": reason,
+        "experience_fit": fit, "experience_reason": reason, "minimum_relevant_years": minimum,
+        "eligibility_status": status, "eligibility_checks": checks,
     }
+    score, coverage, evidence = explain_fit(result, targets, preference, levels, minimum_evidence)
+    return {**result, "match_score": score, "match_coverage": coverage, "match_evidence": evidence}
 
 
 def shortlist_match(job):
-    return job["relevance"] == "Relevant" and job["experience_fit"] in {"match", "unspecified"}
+    return (job["relevance"] == "Relevant" and job["experience_fit"] in {"match", "unspecified"}
+            and job.get("eligibility_status") != "ineligible")
 
 
 def review_match(job, in_window):
-    if job["relevance"] == "Excluded" or job["experience_fit"] == "outside_target":
+    if (job["relevance"] == "Excluded" or job["experience_fit"] == "outside_target"
+            or job.get("eligibility_status") == "ineligible"):
         return False
     if has_original_evidence(job):
         return in_window and not shortlist_match(job)
