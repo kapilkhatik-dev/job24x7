@@ -3,6 +3,7 @@
 [![CI](https://github.com/kapilkhatik-dev/job24x7/actions/workflows/ci.yml/badge.svg)](https://github.com/kapilkhatik-dev/job24x7/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/kapilkhatik-dev/job24x7)](https://github.com/kapilkhatik-dev/job24x7/releases/latest)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![M8ven Score](https://m8ven.ai/badge/mcp/kapilkhatik-dev-job24x7-vsv6h3?v=f26acc66157e280fa04116bbb64a7325)](https://m8ven.ai/mcp/kapilkhatik-dev-job24x7-vsv6h3?s=readme)
 
 Job24x7 is an open-source job search and application tracker for Codex and Claude Code, with a standalone Python CLI. Find recent jobs on public employer boards, compare job duties with your CV, and track confirmed applications in Excel or Google Sheets.
 
