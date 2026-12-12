@@ -16,7 +16,7 @@ Run the key setup from a private interactive terminal on a separate machine or O
 job24x7 reviewer-keygen private-reviewer.pem
 ```
 
-Set the printed public key as `JOB24X7_REVIEWER_PUBLIC_KEY` in the trusted launcher for the application MCP server or CLI. Keep the private key and its passphrase in the reviewer environment. The signing commands are CLI-only.
+Set the printed Ed25519 public key as `JOB24X7_REVIEWER_PUBLIC_KEY` in the trusted launcher for the application MCP server or CLI. The public key can verify signatures. Signing requires the private key, which stays in the reviewer environment with its passphrase. The signing commands are CLI-only.
 
 1. Use `request_application_approval` in MCP, or run `job24x7 request-approval private-application.json` with `job_id`, `form_url`, and optionally `cv_version`. Save the returned object unchanged as `request.json`.
 2. Review the completed form and uploaded files. Transfer the request to the reviewer environment and run `job24x7 approve request.json --key private-reviewer.pem`. Check the printed employer, role, form URL, and configured résumé before entering approval and the passphrase.
