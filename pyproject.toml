@@ -12,7 +12,7 @@ license = "MIT"
 dependencies = ["cryptography>=40,<52", "defusedxml>=0.7,<1", "openpyxl>=3.1,<4", "pycountry>=24.6,<27"]
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.28,<2"]
+mcp = ["mcp>=1.28,<3"]
 google = ["google-auth[requests]>=2.23,<3", "keyring>=24,<27"]
 
 [project.scripts]

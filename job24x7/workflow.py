@@ -70,6 +70,12 @@ STATUS = {
     "rejected": 4, "withdrawn": 4, "accepted": 4,
 }
 PROOF_KINDS = {"confirmation_page", "confirmation_email", "authorized_api_receipt"}
+PRIVATE_TABLES = {
+    "reviews": "job_id TEXT PRIMARY KEY, data TEXT NOT NULL",
+    "attempts": "job_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, data TEXT NOT NULL, receipt TEXT",
+    "approvals": "approval_id TEXT PRIMARY KEY, request TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0",
+    "outbox": "event_id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0",
+}
 
 
 def private_home():
@@ -211,27 +217,30 @@ class Workflow:
     @contextmanager
     def private_db(self, write=False):
         self.settings()
-        with closing(sqlite3.connect(self.home / "applications.sqlite3", timeout=20)) as connection:
-            connection.executescript("""
-                CREATE TABLE IF NOT EXISTS reviews (job_id TEXT PRIMARY KEY, data TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS attempts (
-                    job_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, data TEXT NOT NULL, receipt TEXT
-                );
-                CREATE TABLE IF NOT EXISTS approvals (
-                    approval_id TEXT PRIMARY KEY, request TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE TABLE IF NOT EXISTS outbox (
-                    event_id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0
-                );
-            """)
+        path = self.home / "applications.sqlite3"
+        if write:
+            target = path.as_uri() + "?mode=rwc"
+        else:
+            target = path.as_uri() + "?mode=ro" if path.is_file() else ":memory:"
+        with closing(sqlite3.connect(target, uri=True, timeout=20)) as connection:
             with connection:
                 if write:
                     connection.execute("BEGIN IMMEDIATE")
+                    for table, columns in PRIVATE_TABLES.items():
+                        connection.execute(f"CREATE TABLE IF NOT EXISTS {table} ({columns})")
+                else:
+                    # An uninitialized or older database has empty state for any missing tables.
+                    connection.execute("PRAGMA temp_store=MEMORY")
+                    existing = {name for (name,) in connection.execute("SELECT name FROM main.sqlite_schema WHERE type='table'")}
+                    for table, columns in PRIVATE_TABLES.items():
+                        if table not in existing:
+                            connection.execute(f"CREATE TEMP TABLE {table} ({columns})")
+                    connection.execute("PRAGMA query_only=ON")
                 yield connection
 
     def discovery_db(self):
         path = self.home / "discovery" / "state.sqlite3"
-        return closing(sqlite3.connect(path)) if path.is_file() else None
+        return closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) if path.is_file() else None
 
     def fetch(self, include_mail=True, targets=None):
         profile = self.profile()

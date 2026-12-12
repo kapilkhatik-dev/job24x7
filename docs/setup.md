@@ -24,6 +24,8 @@ claude plugin update job24x7@job24x7-community
 
 For a legacy local runtime, use its Python to install the matching tag with `-m pip install "job24x7[mcp] @ git+https://github.com/kapilkhatik-dev/job24x7.git@v0.6.0"`. Alternatively, configure a standalone stdio MCP server pointing at the installed `job24x7-mcp` executable.
 
+The MCP server uses [local stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio). With the official Python SDK 2.x it supports MCP 2026-07-28 discovery and the older initialization handshake. An existing installation using SDK 1.x continues to use the older handshake. Start with `profile_status` to check your setup.
+
 ## Private profile and tracker
 
 `JOB24X7_HOME` chooses a private runtime directory. The default is `~/.job24x7`. [CV setup](../skills/job24x7/references/questionnaire.md) explains the profile. Initialize explicitly before using live search if you want to select a nondefault tracker.
